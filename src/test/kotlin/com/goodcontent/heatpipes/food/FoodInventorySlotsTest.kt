@@ -42,6 +42,23 @@ class FoodInventorySlotsTest {
         }
     }
 
+    @Test fun `changed nested inventory publishes detached owner even with equal outer tags`() {
+        TestMinecraftBootstrap.bootstrap()
+        val owner = ItemStackHandler(1)
+        val original = ItemStack(Items.CHEST)
+        owner.setStackInSlot(0, original)
+        val changed = FoodInventorySlots.update(owner, 0, { true }, { detached ->
+            assertNotSame(original, detached)
+            true
+        }) { it }
+        assertEquals(true, changed)
+        val published = owner.getStackInSlot(0)
+        assertNotSame(original, published)
+        assertEquals(true, ItemStack.matches(original, published))
+        assertFalse(FoodInventorySlots.update(owner, 0, { true }, { false }) { it })
+        kotlin.test.assertSame(published, owner.getStackInSlot(0))
+    }
+
     @Test fun `carried rebase publishes a mutated snapshot but never writes through read only slots`() {
         TestMinecraftBootstrap.bootstrap()
         val handler = ObservedHandler(true)

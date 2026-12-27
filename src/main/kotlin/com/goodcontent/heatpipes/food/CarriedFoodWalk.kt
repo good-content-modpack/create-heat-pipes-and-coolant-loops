@@ -42,22 +42,19 @@ internal object CarriedFoodWalk {
         }
     }
 
-    fun walkHandler(handler: IItemHandler, transform: (ItemStack) -> ItemStack, seen: MutableSet<Any>, depth: Int) {
-        if (depth > MAX_DEPTH || handler !is IItemHandlerModifiable || !seen.add(handler)) return
+    fun walkHandler(handler: IItemHandler, transform: (ItemStack) -> ItemStack, seen: MutableSet<Any>, depth: Int): Boolean {
+        if (depth > MAX_DEPTH || handler !is IItemHandlerModifiable || !seen.add(handler)) return false
+        var changed = false
         for (slot in 0 until handler.slots) {
-            FoodInventorySlots.update(handler, slot, shouldVisit = { true }) { detached ->
-                val next = transform(detached)
-                // Finish nested updates before comparing or publishing to a handler that may copy its input.
-                descend(next, transform, seen, depth)
-                next
-            }
+            if (FoodInventorySlots.update(handler, slot, shouldVisit = { true },
+                    updateContents = { descend(it, transform, seen, depth) }, transform = transform)) changed = true
         }
+        return changed
     }
 
-    private fun descend(stack: ItemStack, transform: (ItemStack) -> ItemStack, seen: MutableSet<Any>, depth: Int) {
-        if (stack.isEmpty || depth >= MAX_DEPTH) return
-        stack.getCapability(ForgeCapabilities.ITEM_HANDLER).ifPresent { handler ->
-            walkHandler(handler, transform, seen, depth + 1)
-        }
+    private fun descend(stack: ItemStack, transform: (ItemStack) -> ItemStack, seen: MutableSet<Any>, depth: Int): Boolean {
+        if (stack.isEmpty || depth >= MAX_DEPTH) return false
+        val handler = stack.getCapability(ForgeCapabilities.ITEM_HANDLER).resolve().orElse(null) ?: return false
+        return walkHandler(handler, transform, seen, depth + 1)
     }
 }
