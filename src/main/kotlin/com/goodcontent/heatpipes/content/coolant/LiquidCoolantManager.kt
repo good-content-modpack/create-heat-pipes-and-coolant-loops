@@ -8,59 +8,52 @@ import net.minecraft.server.packs.resources.ResourceManager
 import net.minecraft.server.packs.resources.SimpleJsonResourceReloadListener
 import net.minecraft.util.profiling.ProfilerFiller
 import net.minecraftforge.registries.ForgeRegistries
-import java.util.concurrent.ConcurrentHashMap
 
 private val COOLANT_GSON: Gson = Gson()
 private const val COOLANT_DIRECTORY = "liquid_coolants"
 
 object LiquidCoolantManager : SimpleJsonResourceReloadListener(COOLANT_GSON, COOLANT_DIRECTORY) {
-    private val byColdFluid: MutableMap<ResourceLocation, LiquidCoolantDefinition> = ConcurrentHashMap()
-    private val byHotFluid: MutableMap<ResourceLocation, LiquidCoolantDefinition> = ConcurrentHashMap()
+    @Volatile private var definitions: Map<ResourceLocation, LiquidCoolantDefinition> = emptyMap()
 
     override fun apply(
         objectMap: Map<ResourceLocation, JsonElement>,
         resourceManager: ResourceManager,
         profiler: ProfilerFiller,
     ) {
-        val cold = HashMap<ResourceLocation, LiquidCoolantDefinition>()
-        val hot = HashMap<ResourceLocation, LiquidCoolantDefinition>()
+        val endpoints = LinkedHashMap<ResourceLocation, LiquidCoolantDefinition>()
 
-        objectMap.forEach { (id, json) ->
+        objectMap.entries.sortedBy { it.key.toString() }.forEach { (id, json) ->
             runCatching {
                 val definition = LiquidCoolantDefinition.fromJson(id, json.asJsonObject)
                 validateRegistered(definition.coldFluid, id, "cold_fluid")
                 validateRegistered(definition.hotFluid, id, "hot_fluid")
-                require(cold.put(definition.coldFluid, definition) == null) {
-                    "Duplicate cold coolant mapping for ${definition.coldFluid}"
-                }
-                require(hot.put(definition.hotFluid, definition) == null) {
-                    "Duplicate hot coolant mapping for ${definition.hotFluid}"
-                }
+                addDisjointCoolant(endpoints, definition)
             }.onFailure { error ->
                 HeatSyncMod.LOGGER.error("Failed to load coolant definition {}", id, error)
             }
         }
 
-        byColdFluid.clear()
-        byColdFluid.putAll(cold)
-        byHotFluid.clear()
-        byHotFluid.putAll(hot)
-
-        HeatSyncMod.LOGGER.info("Loaded {} liquid coolant definitions", byColdFluid.size)
+        definitions = endpoints.toMap()
+        HeatSyncMod.LOGGER.info("Loaded {} liquid coolant definitions", endpoints.size / 2)
     }
 
-    fun supported(fluidId: ResourceLocation): Boolean = byColdFluid.containsKey(fluidId) || byHotFluid.containsKey(fluidId)
+    fun supported(fluidId: ResourceLocation): Boolean = fluidId in definitions
 
-    fun find(fluidId: ResourceLocation): LiquidCoolantDefinition? = byColdFluid[fluidId] ?: byHotFluid[fluidId]
+    fun find(fluidId: ResourceLocation): LiquidCoolantDefinition? = definitions[fluidId]
 
-    fun clearForTests() {
-        byColdFluid.clear()
-        byHotFluid.clear()
-    }
+    fun clearForTests() { definitions = emptyMap() }
 
     private fun validateRegistered(fluidId: ResourceLocation, definitionId: ResourceLocation, field: String) {
         require(ForgeRegistries.FLUIDS.containsKey(fluidId)) {
             "$field points at unknown fluid $fluidId in $definitionId"
         }
     }
+}
+
+internal fun addDisjointCoolant(endpoints: MutableMap<ResourceLocation, LiquidCoolantDefinition>, definition: LiquidCoolantDefinition) {
+    val cold = definition.coldFluid
+    val hot = definition.hotFluid
+    require(cold !in endpoints && hot !in endpoints) { "Coolant endpoint is already claimed: $cold or $hot" }
+    endpoints[cold] = definition
+    endpoints[hot] = definition
 }

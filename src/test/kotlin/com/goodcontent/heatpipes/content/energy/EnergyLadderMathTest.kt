@@ -1,7 +1,10 @@
 package com.goodcontent.heatpipes.content.energy
 
+import com.goodcontent.heatpipes.api.impossible.ImpossibleUnbindingResult
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 
 class EnergyLadderMathTest {
     @Test
@@ -33,6 +36,30 @@ class EnergyLadderMathTest {
         val plan = EnergyLadderMath.planUnbinding(20, 2_000.0, 100f, 20_000, 200, 20_000.0, 3)
         assertEquals(3, plan.units)
         assertEquals(300.0, plan.ae)
+    }
+
+    @Test
+    fun `native nonlinear quotes are checked for the exact request and FE pays only the actual commit`() {
+        val requests = mutableListOf<Long>()
+        val selected = assertNotNull(EnergyLadderMath.exactUnbinding(1200, 200, 8, { request ->
+            requests += request
+            val output = when (request) {
+                6L -> 300.0
+                3L -> 270.0
+                else -> 100.0
+            }
+            ImpossibleUnbindingResult(request, output, request.toFloat())
+        }, { minOf(110.0, it) }))
+        assertEquals(listOf(6L, 3L, 1L), requests)
+        assertEquals(1L, selected.request)
+        assertEquals(100.0, selected.quote.ae()) // This single unit releases more than 300 / 6 AE.
+        assertEquals(0, EnergyLadderMath.committedFe(0, selected.request, 200))
+        assertEquals(200, EnergyLadderMath.committedFe(1, 3, 200))
+        assertEquals(600, EnergyLadderMath.committedFe(3, 3, 200))
+        assertEquals(600, EnergyLadderMath.committedFe(Long.MAX_VALUE, 3, 200))
+        assertEquals(42.0, EnergyLadderMath.retainedAfterInjection(100.0, 42.0))
+        for (invalid in listOf(Double.NaN, Double.POSITIVE_INFINITY, -1.0, 101.0))
+            assertNull(EnergyLadderMath.retainedAfterInjection(100.0, invalid))
     }
 
     @Test

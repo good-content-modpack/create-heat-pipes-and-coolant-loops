@@ -4,11 +4,13 @@ import com.goodcontent.heatpipes.HeatSyncConfig
 import com.goodcontent.heatpipes.HeatSyncRegistries
 import com.goodcontent.heatpipes.api.HeatBlockEntity
 import com.goodcontent.heatpipes.api.HeatCapabilities
+import com.goodcontent.heatpipes.api.HeatStateMath
 import com.goodcontent.heatpipes.api.IHeatStorage
 import com.simibubi.create.api.equipment.goggles.IHaveGoggleInformation
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.nbt.CompoundTag
+import net.minecraft.nbt.Tag
 import net.minecraft.network.chat.Component
 import net.minecraft.network.protocol.Packet
 import net.minecraft.network.protocol.game.ClientGamePacketListener
@@ -34,7 +36,11 @@ class ThermalFireboxBlockEntity(
     private val surface = ThermalSurfaceVariant(this)
     private var heat = AMBIENT_HEAT
     private var burnTicks = 0
+    // Older malformed inventory sizes could expose extra slots. Keep their contents drop-safe,
+    // but never expose them to the one-slot handler or burn them as if they were the active slot.
+    private val extraFuel = mutableListOf<ItemStack>()
     private val fuel = object : ItemStackHandler(1) {
+        fun restoreSlot(stack: ItemStack) { stacks[0] = stack }
         override fun isItemValid(slot: Int, stack: ItemStack): Boolean =
             ForgeHooks.getBurnTime(stack, RecipeType.SMELTING) > 0
 
@@ -48,9 +54,9 @@ class ThermalFireboxBlockEntity(
     override fun load(tag: CompoundTag) {
         super.load(tag)
         surface.load(tag)
-        heat = tag.getFloat(HEAT_KEY).coerceIn(0f, maxHeat())
+        heat = HeatStateMath.restore(tag.getFloat(HEAT_KEY), AMBIENT_HEAT, maxHeat())
         burnTicks = tag.getInt(BURN_KEY).coerceAtLeast(0)
-        fuel.deserializeNBT(tag.getCompound(FUEL_KEY))
+        restoreFuel(tag.getCompound(FUEL_KEY))
     }
 
     override fun saveAdditional(tag: CompoundTag) {
@@ -58,7 +64,27 @@ class ThermalFireboxBlockEntity(
         surface.save(tag)
         tag.putFloat(HEAT_KEY, heat)
         tag.putInt(BURN_KEY, burnTicks)
-        tag.put(FUEL_KEY, fuel.serializeNBT())
+        val savedFuel = fuel.serializeNBT()
+        val items = savedFuel.getList("Items", Tag.TAG_COMPOUND.toInt())
+        extraFuel.forEachIndexed { i, stack ->
+            items.add(stack.save(CompoundTag()).also { it.putInt("Slot", i + 1) })
+        }
+        savedFuel.put("Items", items)
+        tag.put(FUEL_KEY, savedFuel)
+    }
+
+    private fun restoreFuel(saved: CompoundTag) {
+        var active = ItemStack.EMPTY
+        extraFuel.clear()
+        val items = saved.getList("Items", Tag.TAG_COMPOUND.toInt())
+        for (i in 0 until items.size) {
+            val row = items.getCompound(i)
+            val stack = ItemStack.of(row)
+            if (stack.isEmpty) continue
+            if (row.contains("Slot", Tag.TAG_INT.toInt()) && row.getInt("Slot") == 0 && active.isEmpty) active = stack
+            else extraFuel += stack
+        }
+        fuel.restoreSlot(active)
     }
 
     override fun getUpdateTag(): CompoundTag = saveWithoutMetadata()
@@ -95,13 +121,13 @@ class ThermalFireboxBlockEntity(
     override fun transferRatio(): Float = surface.transferRatio()
     override fun envelopeRatio(): Float = surface.envelopeRatio()
 
-    override fun addHeat(heat: Float) {
-        this.heat = (this.heat + heat).coerceIn(0f, maxHeat())
-        setChanged()
-    }
+    override fun addHeat(heat: Float) { HeatStateMath.delta(this.heat, heat, maxHeat())?.let(::setHeat) }
 
     override fun setHeat(heat: Float) {
-        this.heat = heat.coerceIn(0f, maxHeat())
+        if (!heat.isFinite()) return
+        val clamped = heat.coerceIn(0f, maxHeat())
+        if (clamped == this.heat) return
+        this.heat = clamped
         setChanged()
     }
 
@@ -114,7 +140,10 @@ class ThermalFireboxBlockEntity(
 
     fun extractFuel(simulate: Boolean = false): ItemStack = fuel.extractItem(0, fuel.getSlotLimit(0), simulate)
 
-    fun fuelInventory(): Container = SimpleContainer(1).also { it.setItem(0, fuel.getStackInSlot(0).copy()) }
+    fun fuelInventory(): Container = SimpleContainer(1 + extraFuel.size).also { drops ->
+        drops.setItem(0, fuel.getStackInSlot(0).copy())
+        extraFuel.forEachIndexed { i, stack -> drops.setItem(i + 1, stack.copy()) }
+    }
 
     private fun consumeFuel(): Boolean {
         val stack = fuel.getStackInSlot(0)

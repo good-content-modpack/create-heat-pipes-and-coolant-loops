@@ -1,5 +1,6 @@
 package com.goodcontent.heatpipes.api
 
+import com.goodcontent.heatpipes.HeatSyncMod
 import com.simibubi.create.foundation.utility.CreateLang
 import com.goodcontent.heatpipes.content.heat.ThermalSurfaceMachine
 import net.minecraft.ChatFormatting
@@ -17,8 +18,10 @@ interface HeatBlockEntity : IHeatStorage {
     override fun getMaxHeat(): Float = maxHeat()
 
     override fun addHeat(amount: Float, simulate: Boolean): Float {
-        if (amount <= 0f) return 0f
-        val accepted = min(amount, (maxHeat() - getHeat()).coerceAtLeast(0f))
+        if (!amount.isFinite() || amount <= 0f) return 0f
+        val room = maxHeat() - getHeat()
+        if (!room.isFinite() || room <= 0f) return 0f
+        val accepted = min(amount, room)
         if (!simulate && accepted > 0f) {
             addHeat(accepted)
         }
@@ -26,8 +29,10 @@ interface HeatBlockEntity : IHeatStorage {
     }
 
     override fun extractHeat(amount: Float, simulate: Boolean): Float {
-        if (amount <= 0f) return 0f
-        val extracted = min(amount, getHeat().coerceAtLeast(0f))
+        if (!amount.isFinite() || amount <= 0f) return 0f
+        val heat = getHeat()
+        if (!heat.isFinite() || heat <= 0f) return 0f
+        val extracted = min(amount, heat)
         if (!simulate && extracted > 0f) {
             setHeat(getHeat() - extracted)
         }
@@ -80,7 +85,7 @@ interface HeatBlockEntity : IHeatStorage {
                         if (!source.canExtract(direction) || !target.canAdd(direction.opposite)) return@ifPresent
                         val delta = source.getHeat() - target.getHeat()
                         val transfer = min(DEFAULT_TRANSFER_RATE, delta / transferResistance(source, target))
-                        settleHeat(source, target, transfer)
+                        settleHeat(source, target, transfer, direction)
                         if (target.getHeat() != targetHeatBefore) sync(targetEntity)
                         return@ifPresent
                     }
@@ -89,7 +94,7 @@ interface HeatBlockEntity : IHeatStorage {
                     if (!target.canExtract(direction.opposite) || !source.canAdd(direction)) return@ifPresent
                     val delta = target.getHeat() - source.getHeat()
                     val transfer = min(DEFAULT_TRANSFER_RATE, delta / transferResistance(target, source))
-                    settleHeat(target, source, transfer)
+                    settleHeat(target, source, transfer, direction.opposite)
                     if (target.getHeat() != targetHeatBefore) sync(targetEntity)
                 }
             }
@@ -100,16 +105,32 @@ interface HeatBlockEntity : IHeatStorage {
          * Crediting the receiver before a real extraction creates heat when that floor is reached.
          * The remainder is returned to the sender if the receiver accepts less than simulated.
          */
-        internal fun settleHeat(from: IHeatStorage, into: IHeatStorage, requested: Float): Float {
-            if (!requested.isFinite() || requested <= 0f) return 0f
-            val available = from.extractHeat(requested, true).coerceIn(0f, requested)
-            val room = into.addHeat(available, true).coerceIn(0f, available)
-            val extracted = from.extractHeat(room, false).coerceIn(0f, room)
-            if (extracted <= 0f) return 0f
-            val accepted = into.addHeat(extracted, false).coerceIn(0f, extracted)
-            if (accepted < extracted) from.addHeat(extracted - accepted, false)
+        internal fun settleHeat(from: IHeatStorage, into: IHeatStorage, requested: Float, fromSide: Direction? = null): Float {
+            if (!requested.isFinite() || requested <= 0f || !from.canAdd(fromSide)) return 0f
+            val available = finiteTransfer(from.extractHeat(requested, true), requested) ?: return 0f
+            if (available == 0f) return 0f
+            val room = finiteTransfer(into.addHeat(available, true), available) ?: return 0f
+            if (room == 0f) return 0f
+            val extracted = finiteTransfer(from.extractHeat(room, false), room) ?: return 0f
+            if (extracted == 0f) return 0f
+            val accepted = finiteTransfer(into.addHeat(extracted, false), extracted) ?: return 0f
+            if (accepted < extracted) {
+                val refund = extracted - accepted
+                val restored = if (from is HeatBlockEntity) {
+                    // Native state may legitimately sit above normal fill capacity during an overheat episode.
+                    val before = from.getHeat()
+                    if (before.isFinite() && (before + refund).isFinite()) {
+                        from.setHeat(before + refund)
+                        from.getHeat() - before
+                    } else 0f
+                } else from.addHeat(refund, false)
+                if (finiteTransfer(restored, refund) != refund)
+                    HeatSyncMod.LOGGER.debug("Heat provider did not restore the full rejected amount: {} of {}", restored, refund)
+            }
             return accepted
         }
+
+        private fun finiteTransfer(moved: Float, offered: Float): Float? = moved.takeIf { it.isFinite() && it in 0f..offered }
 
         // Keep every existing non-variant transfer denominator unchanged. A rated surface
         // contributes on both sides of an edge, but cannot bypass the 80-unit native cap.

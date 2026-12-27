@@ -16,20 +16,26 @@ class PowerGridHeatStorage(private val blockEntity: BlockEntity) : IHeatStorage 
         return BlockEntityBehaviour.get(blockEntity, ThermalBehaviour.TYPE)
     }
 
-    override fun getHeat(): Float = thermal()?.let(::mappedHeat) ?: HeatSyncConfig.powerGridAmbientHeat().toFloat()
+    private fun heatRange() = PowerGridHeatMappingMath.heatRange(HeatSyncConfig.pipeMinHeat(), HeatSyncConfig.powerGridMaxHeat())
 
-    private fun mappedHeat(thermal: ThermalBehaviour): Float {
+    override fun getHeat(): Float {
+        val range = heatRange()
+        return thermal()?.let { mappedHeat(it, range) } ?: HeatSyncConfig.powerGridAmbientHeat().toFloat().let {
+            if (it.isNaN()) range.start else it.coerceIn(range)
+        }
+    }
+
+    private fun mappedHeat(thermal: ThermalBehaviour, range: ClosedFloatingPointRange<Float>): Float {
         return PowerGridHeatMappingMath.temperatureToHeat(
             temperatureC = thermal.temperature,
             ambientTemperatureC = HeatSyncConfig.powerGridAmbientTemperature(),
             ambientHeat = HeatSyncConfig.powerGridAmbientHeat(),
             heatPerDegreeC = HeatSyncConfig.powerGridHeatPerDegree(),
-            minHeat = HeatSyncConfig.pipeMinHeat(),
-            maxHeat = getMaxHeat().toDouble()
+            range = range
         )
     }
 
-    override fun getMaxHeat(): Float = HeatSyncConfig.powerGridMaxHeat().toFloat()
+    override fun getMaxHeat(): Float = heatRange().endInclusive
 
     override fun getThermalCapacity(): Float = getMaxHeat()
 
@@ -48,8 +54,9 @@ class PowerGridHeatStorage(private val blockEntity: BlockEntity) : IHeatStorage 
     private fun transfer(amount: Float, simulate: Boolean, adding: Boolean): Float {
         if (!amount.isFinite() || amount <= 0f) return 0f
         val thermal = thermal() ?: return 0f
-        val heat = mappedHeat(thermal)
-        val available = if (adding) getMaxHeat() - heat else heat - HeatSyncConfig.pipeMinHeat().toFloat()
+        val range = heatRange()
+        val heat = mappedHeat(thermal, range)
+        val available = if (adding) range.endInclusive - heat else heat - range.start
         val moved = min(amount, available.coerceAtLeast(0f))
         val next = PowerGridHeatMappingMath.applyHeatDelta(
             thermal.temperature, if (adding) moved else -moved, HeatSyncConfig.powerGridHeatPerDegree()
@@ -63,14 +70,17 @@ class PowerGridHeatStorage(private val blockEntity: BlockEntity) : IHeatStorage 
     }
 
     override fun setHeat(heat: Float) {
+        if (!heat.isFinite()) return
         val thermal = thermal() ?: return
-        val clampedHeat = heat.coerceIn(HeatSyncConfig.pipeMinHeat().toFloat(), getMaxHeat())
-        thermal.temperature = PowerGridHeatMappingMath.heatToTemperature(
+        val clampedHeat = heat.coerceIn(heatRange())
+        val next = PowerGridHeatMappingMath.heatToTemperature(
             heat = clampedHeat,
             ambientTemperatureC = HeatSyncConfig.powerGridAmbientTemperature(),
             ambientHeat = HeatSyncConfig.powerGridAmbientHeat(),
             heatPerDegreeC = HeatSyncConfig.powerGridHeatPerDegree()
         )
+        if (!next.isFinite() || next == thermal.temperature) return
+        thermal.temperature = next
         changed()
     }
 

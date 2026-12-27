@@ -1,5 +1,6 @@
 package com.goodcontent.heatpipes.content.coolant
 
+import com.goodcontent.heatpipes.api.event.CoolantRecoveryEvent
 import com.goodcontent.heatpipes.api.event.CoolantSafetyEvent
 import com.goodcontent.heatpipes.diagnostics.PlaytestDiagnostics
 import com.goodcontent.heatpipes.diagnostics.PlaytestLog
@@ -43,8 +44,7 @@ class CoolantExchangerBlockEntity(
     private val surface = ThermalSurfaceVariant(this)
     private var heat: Float = 0f
     private var tickCounter: Long = 0L
-    private var safetyEpisode: String? = null
-    private var safetyPlayer: UUID? = null
+    private val safety = CoolantSafetyState()
     private var operator: UUID? = null
     private var lastObservationReason: String? = null
 
@@ -68,11 +68,10 @@ class CoolantExchangerBlockEntity(
     override fun load(tag: CompoundTag) {
         super.load(tag)
         surface.load(tag)
-        heat = tag.getFloat(HEAT_KEY).coerceAtLeast(ABSOLUTE_ZERO)
+        heat = tag.getFloat(HEAT_KEY).takeIf(Float::isFinite)?.coerceAtLeast(ABSOLUTE_ZERO) ?: ABSOLUTE_ZERO
         tickCounter = tag.getLong(TICK_KEY)
         operator = if (tag.hasUUID(OPERATOR_KEY)) tag.getUUID(OPERATOR_KEY) else null
-        safetyEpisode = tag.getString(EPISODE_KEY).takeIf { it.isNotBlank() }
-        safetyPlayer = if (tag.hasUUID(PLAYER_KEY)) tag.getUUID(PLAYER_KEY) else null
+        safety.restore(tag.getString(EPISODE_KEY), if (tag.hasUUID(PLAYER_KEY)) tag.getUUID(PLAYER_KEY) else null)
         tank.readFromNBT(tag.getCompound(TANK_KEY))
     }
 
@@ -82,8 +81,10 @@ class CoolantExchangerBlockEntity(
         tag.putFloat(HEAT_KEY, heat)
         tag.putLong(TICK_KEY, tickCounter)
         operator?.let { tag.putUUID(OPERATOR_KEY, it) }
-        safetyEpisode?.let { tag.putString(EPISODE_KEY, it) }
-        safetyPlayer?.let { tag.putUUID(PLAYER_KEY, it) }
+        safety.pending?.let {
+            tag.putString(EPISODE_KEY, it.token)
+            tag.putUUID(PLAYER_KEY, it.owner)
+        }
         tag.put(TANK_KEY, tank.writeToNBT(CompoundTag()))
     }
 
@@ -120,12 +121,14 @@ class CoolantExchangerBlockEntity(
     override fun getHeat(): Float = heat
 
     override fun addHeat(heat: Float) {
-        this.heat = (this.heat + heat).coerceAtLeast(ABSOLUTE_ZERO)
-        setChanged()
+        if (heat.isFinite()) setHeat((this.heat.toDouble() + heat).coerceIn(0.0, Float.MAX_VALUE.toDouble()).toFloat())
     }
 
     override fun setHeat(heat: Float) {
-        this.heat = heat.coerceAtLeast(ABSOLUTE_ZERO)
+        if (!heat.isFinite()) return
+        val next = heat.coerceAtLeast(ABSOLUTE_ZERO)
+        if (next == this.heat) return
+        this.heat = next
         setChanged()
     }
 
@@ -164,49 +167,49 @@ class CoolantExchangerBlockEntity(
 
     private fun serverTick() {
         tickCounter++
-        updateSafetyEpisode(false)
+        observeSafety()
         val convertedBeforeTransfer = processFluid()
-
-        if (tickCounter % NETWORK_TRANSFER_INTERVAL == 0L) {
+        val networkTick = tickCounter % NETWORK_TRANSFER_INTERVAL == 0L
+        if (networkTick) {
             HeatBlockEntity.transferAround(this)
+            observeSafety()
         }
 
-        val convertedAfterTransfer = if (convertedBeforeTransfer) false else processFluid()
-        val buffered = clampWorkingHeat()
-        val changed = convertedBeforeTransfer || convertedAfterTransfer || buffered
-        updateSafetyEpisode(convertedBeforeTransfer || convertedAfterTransfer)
-
-        if (tickCounter % NETWORK_TRANSFER_INTERVAL == 0L) {
-            if (!canSpendHeatIntoFluidThisTick(convertedBeforeTransfer || convertedAfterTransfer)) {
-                HeatBlockEntity.handleOverheat(this)
-            }
+        // At most one conversion per tick, even when network transfer changes the heat buffer.
+        val converted = convertedBeforeTransfer || processFluid()
+        if (networkTick) {
+            // Evaluate the existing overheat limit against the final state, not whether any fluid moved.
+            HeatBlockEntity.handleOverheat(this)
+            observeSafety()
             HeatBlockEntity.trySync(this)
-        } else if (changed) {
+        } else if (converted) {
             sendData()
         }
     }
 
-    private fun updateSafetyEpisode(converted: Boolean) {
+    private fun observeSafety(beforeCooling: Float? = null) {
         val serverLevel = level as? net.minecraft.server.level.ServerLevel ?: return
-        if (heat > maxHeat() && safetyEpisode == null) {
-            val owner = operator ?: return
-            safetyEpisode = "$owner:heat:${blockPos.asLong()}:${serverLevel.gameTime}"
-            safetyPlayer = owner
-            serverLevel.server.playerList.getPlayer(owner)?.let { player ->
-                net.minecraftforge.common.MinecraftForge.EVENT_BUS.post(CoolantSafetyEvent(
-                    player, blockPos, safetyEpisode!!, CoolantSafetyEvent.Stage.EXCESS_HEAT_OBSERVED,
-                ))
-            }
+        val limit = maxHeat()
+        if (heat > limit) {
+            val started = safety.begin(heat, limit, operator) { "$operator:heat:${blockPos.asLong()}:${UUID.randomUUID()}" } ?: return
             setChanged()
-        } else if (converted && heat <= maxHeat() && safetyEpisode != null && safetyPlayer != null) {
-            net.minecraftforge.common.MinecraftForge.EVENT_BUS.post(
-                com.goodcontent.heatpipes.api.event.CoolantRecoveryEvent(serverLevel, safetyPlayer!!, blockPos, safetyEpisode!!))
-            serverLevel.server.playerList.getPlayer(safetyPlayer!!)?.let { player ->
+            serverLevel.server.playerList.getPlayer(started.owner)?.let { player ->
                 net.minecraftforge.common.MinecraftForge.EVENT_BUS.post(CoolantSafetyEvent(
-                    player, blockPos, safetyEpisode!!, CoolantSafetyEvent.Stage.SAFE_AFTER_COOLANT_EXCHANGE,
+                    player, blockPos, started.token, CoolantSafetyEvent.Stage.EXCESS_HEAT_OBSERVED,
                 ))
             }
-            safetyEpisode = null; safetyPlayer = null; setChanged()
+            return
+        }
+        if (safety.pending == null) return
+        val completed = safety.resolve(heat, limit, beforeCooling)
+        setChanged() // Retire the episode before any save or reentrant subscriber can observe it.
+        if (completed == null) return
+        net.minecraftforge.common.MinecraftForge.EVENT_BUS.post(
+            CoolantRecoveryEvent(serverLevel, completed.owner, blockPos, completed.token))
+        serverLevel.server.playerList.getPlayer(completed.owner)?.let { player ->
+            net.minecraftforge.common.MinecraftForge.EVENT_BUS.post(CoolantSafetyEvent(
+                player, blockPos, completed.token, CoolantSafetyEvent.Stage.SAFE_AFTER_COOLANT_EXCHANGE,
+            ))
         }
     }
 
@@ -234,6 +237,7 @@ class CoolantExchangerBlockEntity(
         heat = exchange.resultingHeat
         setChanged()
         observeFluid("converted", "applied", fluidId, exchange.targetFluid, amount, beforeHeat)
+        observeSafety(beforeHeat.takeIf { definition.matchesCold(fluidId) })
         return true
     }
 
@@ -249,37 +253,6 @@ class CoolantExchangerBlockEntity(
                 com.goodcontent.heatpipes.diagnostics.FeatureObservation.fields(source?.toString(), target?.toString(), amount, beforeHeat, heat) }
     }
 
-    private fun canSpendHeatIntoFluidThisTick(convertedThisTick: Boolean): Boolean {
-        return convertedThisTick || hasMatchingFluidForCurrentHeat()
-    }
-
-    private fun hasMatchingFluidForCurrentHeat(): Boolean {
-        val stack = tank.fluid
-        if (stack.isEmpty) {
-            return false
-        }
-
-        val fluidId = ForgeRegistries.FLUIDS.getKey(stack.fluid) ?: return false
-        val definition = LiquidCoolantManager.find(fluidId) ?: return false
-        return (heat > ABSOLUTE_ZERO && definition.matchesCold(fluidId)) ||
-            (heat < maxHeat() && definition.matchesHot(fluidId))
-    }
-
-    private fun clampWorkingHeat(): Boolean {
-        val clamped = if (hasMatchingFluidForCurrentHeat()) {
-            heat.coerceIn(ABSOLUTE_ZERO, maxHeat())
-        } else {
-            heat.coerceAtLeast(ABSOLUTE_ZERO)
-        }
-        if (clamped == heat) {
-            return false
-        }
-
-        heat = clamped
-        setChanged()
-        return true
-    }
-
     private fun sendData() {
         val currentLevel = level ?: return
         if (currentLevel.isClientSide) {
@@ -291,6 +264,7 @@ class CoolantExchangerBlockEntity(
     }
 
     private fun resolveFluid(fluidId: ResourceLocation) = ForgeRegistries.FLUIDS.getValue(fluidId)
+        ?.takeUnless { it === net.minecraft.world.level.material.Fluids.EMPTY }
 
     companion object {
         private const val TANK_CAPACITY = 1000

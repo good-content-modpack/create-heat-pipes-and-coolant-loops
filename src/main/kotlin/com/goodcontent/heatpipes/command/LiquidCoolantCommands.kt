@@ -11,6 +11,7 @@ import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.ResourceLocation
+import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.block.state.properties.BlockStateProperties
@@ -41,6 +42,10 @@ object HeatSyncCommands {
     private fun placeTestRig(source: CommandSourceStack): Int {
         val player = source.playerOrException
         val level = source.level
+        if (level !== player.serverLevel()) {
+            source.sendFailure(Component.literal("Run this demo in your own dimension."))
+            return 0
+        }
         val facing = horizontalFacing(player)
         val right = facing.clockWise
         val origin = player.blockPosition().relative(facing, 4)
@@ -91,51 +96,48 @@ object HeatSyncCommands {
         val coldHeatPipePos = coldExchangerPos.relative(bottomCogSide)
         val coldSourcePos = coldExchangerPos.relative(bottomCogSide, 2)
 
-        placeTank(level, coldTankPos, fluidTank)
-        placeTank(level, hotTankPos, fluidTank)
+        val pipe = fluidPipe.defaultBlockState()
+        val exchanger = HeatSyncRegistries.COOLANT_EXCHANGER.get().defaultBlockState()
+        val pump = mechanicalPump.defaultBlockState()
+        val motor = creativeMotor.defaultBlockState()
+        val cog = cogwheel.defaultBlockState().setValue(BlockStateProperties.AXIS, right.axis)
+        val blocks = linkedMapOf(
+            coldTankPos to fluidTank.defaultBlockState(), hotTankPos to fluidTank.defaultBlockState(),
+            coldTopPipePos to pipe, coldTopPumpPos to pump.withFacing(right), topMidPipePos to pipe,
+            hotExchangerPos to exchanger, topHotPipePos to pipe, hotTopPumpPos to pump.withFacing(right), hotTopPipePos to pipe,
+            coldBottomPipePos to pipe, coldBottomPumpPos to pump.withFacing(right.opposite), bottomMidPipePos to pipe,
+            coldExchangerPos to exchanger, bottomHotPipePos to pipe,
+            hotBottomPumpPos to pump.withFacing(right.opposite), hotBottomPipePos to pipe,
+        )
+        (leftVertical + rightVertical).forEach { blocks[it] = pipe }
+        blocks.putAll(linkedMapOf(
+            coldTopCogPos to cog, coldTopMotorPos to motor.withFacing(right),
+            hotTopCogPos to cog, hotTopMotorPos to motor.withFacing(right.opposite),
+            coldBottomCogPos to cog, coldBottomMotorPos to motor.withFacing(right),
+            hotBottomCogPos to cog, hotBottomMotorPos to motor.withFacing(right.opposite),
+            hotHeatPipePos to heatPipe.defaultBlockState(), hotSourcePos to HeatSyncRegistries.CREATIVE_HEAT_SOURCE.get().defaultBlockState(),
+            coldHeatPipePos to heatPipe.defaultBlockState(), coldSourcePos to HeatSyncRegistries.CREATIVE_COLD_SOURCE.get().defaultBlockState(),
+        ))
 
-        placeBlock(level, coldTopPipePos, fluidPipe)
-        placePump(level, coldTopPumpPos, mechanicalPump, right)
-        placeBlock(level, topMidPipePos, fluidPipe)
-        placeBlock(level, hotExchangerPos, HeatSyncRegistries.COOLANT_EXCHANGER.get())
-        placeBlock(level, topHotPipePos, fluidPipe)
-        placePump(level, hotTopPumpPos, mechanicalPump, right)
-        placeBlock(level, hotTopPipePos, fluidPipe)
+        val hotWater = HeatSyncRegistries.hotFluid(HOT_WATER_ID)
+        val supplies = listOf(
+            net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.WATER_BUCKET, 2),
+            net.minecraft.world.item.ItemStack(HeatSyncRegistries.hotBucket(HOT_WATER_ID), 2),
+            net.minecraft.world.item.ItemStack(fluidPipe, 16),
+            net.minecraft.world.item.ItemStack(cogwheel, 4),
+        )
+        val failure = placeInEmptyFootprint(level, blocks) {
+            seedFluidHandler(level, hotExchangerPos, FluidStack(Fluids.WATER, FluidType.BUCKET_VOLUME))
+            seedFluidHandler(level, coldExchangerPos, FluidStack(hotWater, FluidType.BUCKET_VOLUME))
+            seedFluidHandler(level, coldTankPos, FluidStack(Fluids.WATER, FluidType.BUCKET_VOLUME * 4))
+            seedFluidHandler(level, hotTankPos, FluidStack(hotWater, FluidType.BUCKET_VOLUME * 4))
+        }
+        if (failure != null) {
+            source.sendFailure(Component.literal(failure))
+            return 0
+        }
 
-        placeBlock(level, coldBottomPipePos, fluidPipe)
-        placePump(level, coldBottomPumpPos, mechanicalPump, right.opposite)
-        placeBlock(level, bottomMidPipePos, fluidPipe)
-        placeBlock(level, coldExchangerPos, HeatSyncRegistries.COOLANT_EXCHANGER.get())
-        placeBlock(level, bottomHotPipePos, fluidPipe)
-        placePump(level, hotBottomPumpPos, mechanicalPump, right.opposite)
-        placeBlock(level, hotBottomPipePos, fluidPipe)
-
-        leftVertical.forEach { placeBlock(level, it, fluidPipe) }
-        rightVertical.forEach { placeBlock(level, it, fluidPipe) }
-
-        placeCog(level, coldTopCogPos, cogwheel, right.axis)
-        placeMotor(level, coldTopMotorPos, creativeMotor, right)
-        placeCog(level, hotTopCogPos, cogwheel, right.axis)
-        placeMotor(level, hotTopMotorPos, creativeMotor, right.opposite)
-        placeCog(level, coldBottomCogPos, cogwheel, right.axis)
-        placeMotor(level, coldBottomMotorPos, creativeMotor, right)
-        placeCog(level, hotBottomCogPos, cogwheel, right.axis)
-        placeMotor(level, hotBottomMotorPos, creativeMotor, right.opposite)
-
-        placeBlock(level, hotHeatPipePos, heatPipe)
-        placeBlock(level, hotSourcePos, HeatSyncRegistries.CREATIVE_HEAT_SOURCE.get())
-        placeBlock(level, coldHeatPipePos, heatPipe)
-        placeBlock(level, coldSourcePos, HeatSyncRegistries.CREATIVE_COLD_SOURCE.get())
-
-        seedFluidHandler(hotExchangerPos, player, FluidStack(Fluids.WATER, FluidType.BUCKET_VOLUME))
-        seedFluidHandler(coldExchangerPos, player, FluidStack(HeatSyncRegistries.hotFluid(HOT_WATER_ID), FluidType.BUCKET_VOLUME))
-        seedFluidHandler(coldTankPos, player, FluidStack(Fluids.WATER, FluidType.BUCKET_VOLUME * 4))
-        seedFluidHandler(hotTankPos, player, FluidStack(HeatSyncRegistries.hotFluid(HOT_WATER_ID), FluidType.BUCKET_VOLUME * 4))
-
-        player.addItem(net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.WATER_BUCKET, 2))
-        player.addItem(net.minecraft.world.item.ItemStack(HeatSyncRegistries.hotBucket(HOT_WATER_ID), 2))
-        player.addItem(net.minecraft.world.item.ItemStack(requireItem("create:fluid_pipe"), 16))
-        player.addItem(net.minecraft.world.item.ItemStack(requireItem("create:cogwheel"), 4))
+        supplies.forEach { player.addItem(it) }
 
         source.sendSuccess(
             {
@@ -149,8 +151,7 @@ object HeatSyncCommands {
         return Command.SINGLE_SUCCESS
     }
 
-    private fun seedFluidHandler(pos: BlockPos, player: ServerPlayer, stack: FluidStack) {
-        val level = player.serverLevel()
+    private fun seedFluidHandler(level: ServerLevel, pos: BlockPos, stack: FluidStack) {
         val blockEntity = level.getBlockEntity(pos)
             ?: error("Block entity missing at $pos")
         if (blockEntity is CoolantExchangerBlockEntity) {
@@ -163,53 +164,50 @@ object HeatSyncCommands {
         require(inserted == stack.amount) { "Expected to insert ${stack.amount} mB but inserted $inserted at $pos" }
     }
 
-    private fun placeBlock(level: net.minecraft.server.level.ServerLevel, pos: BlockPos, block: Block) {
-        level.setBlockAndUpdate(pos, block.defaultBlockState())
-        level.setBlockAndUpdate(pos.above(), Blocks.AIR.defaultBlockState())
+    internal fun placeInEmptyFootprint(level: ServerLevel, plan: Map<BlockPos, BlockState>, seed: () -> Unit): String? {
+        for (pos in plan.keys) {
+            if (level.isOutsideBuildHeight(pos) || !level.worldBorder.isWithinBounds(pos) || !level.hasChunkAt(pos))
+                return "Demo needs loaded positions inside world bounds: ${pos.toShortString()}."
+            if (!level.getBlockState(pos).isAir || level.getBlockEntity(pos) != null)
+                return "Demo needs empty space: ${pos.toShortString()} is occupied."
+        }
+        val written = mutableListOf<Triple<BlockPos, BlockState, BlockState>>()
+        try {
+            for ((pos, state) in plan) {
+                check(level.hasChunkAt(pos)) { "Demo chunk is no longer loaded: ${pos.toShortString()}" }
+                val before = level.getBlockState(pos)
+                check(before.isAir && level.getBlockEntity(pos) == null) { "Demo position changed: ${pos.toShortString()}" }
+                written += Triple(pos, before, state)
+                check(level.setBlockAndUpdate(pos, state)) { "Write rejected at ${pos.toShortString()}" }
+            }
+            seed()
+            return null
+        } catch (failure: RuntimeException) {
+            var rollbackIncomplete = false
+            for ((pos, before, installed) in written.asReversed()) {
+                try {
+                    if (!level.hasChunkAt(pos)) { rollbackIncomplete = true; continue }
+                    val current = level.getBlockState(pos)
+                    if (current == before) continue
+                    if (!current.`is`(installed.block) || !level.setBlock(pos, before, Block.UPDATE_ALL or Block.UPDATE_SUPPRESS_DROPS))
+                        rollbackIncomplete = true
+                } catch (cleanup: RuntimeException) {
+                    if (failure !== cleanup) failure.addSuppressed(cleanup)
+                    rollbackIncomplete = true
+                }
+            }
+            val detail = if (rollbackIncomplete) " Some demo positions could not be rolled back." else " Demo changes were rolled back."
+            return "Could not place demo: ${failure.message}.$detail"
+        }
     }
 
-    private fun placeBlock(level: net.minecraft.server.level.ServerLevel, pos: BlockPos, state: BlockState) {
-        level.setBlockAndUpdate(pos, state)
-        level.setBlockAndUpdate(pos.above(), Blocks.AIR.defaultBlockState())
-    }
-
-    private fun placePump(level: net.minecraft.server.level.ServerLevel, pos: BlockPos, block: Block, facing: Direction) {
-        placeBlock(
-            level,
-            pos,
-            block.defaultBlockState().setValue(BlockStateProperties.FACING, facing),
-        )
-    }
-
-    private fun placeMotor(level: net.minecraft.server.level.ServerLevel, pos: BlockPos, block: Block, facing: Direction) {
-        placeBlock(
-            level,
-            pos,
-            block.defaultBlockState().setValue(BlockStateProperties.FACING, facing),
-        )
-    }
-
-    private fun placeCog(level: net.minecraft.server.level.ServerLevel, pos: BlockPos, block: Block, axis: Direction.Axis) {
-        placeBlock(
-            level,
-            pos,
-            block.defaultBlockState().setValue(BlockStateProperties.AXIS, axis),
-        )
-    }
-
-    private fun placeTank(level: net.minecraft.server.level.ServerLevel, pos: BlockPos, block: Block) {
-        level.setBlockAndUpdate(pos, block.defaultBlockState())
-        level.setBlockAndUpdate(pos.above(), Blocks.AIR.defaultBlockState())
-    }
+    private fun BlockState.withFacing(facing: Direction) = setValue(BlockStateProperties.FACING, facing)
 
     private fun requireBlock(id: String): Block {
-        return ForgeRegistries.BLOCKS.getValue(ResourceLocation.parse(id))
+        val key = ResourceLocation.parse(id)
+        require(ForgeRegistries.BLOCKS.containsKey(key)) { "Required block not found: $id" }
+        return ForgeRegistries.BLOCKS.getValue(key)?.takeUnless { it === Blocks.AIR }
             ?: error("Required block not found: $id")
-    }
-
-    private fun requireItem(id: String): net.minecraft.world.item.Item {
-        return ForgeRegistries.ITEMS.getValue(ResourceLocation.parse(id))
-            ?: error("Required item not found: $id")
     }
 
     private fun horizontalFacing(player: ServerPlayer): Direction {

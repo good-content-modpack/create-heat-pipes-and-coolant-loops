@@ -11,6 +11,7 @@ import net.minecraft.core.Direction
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.nbt.CompoundTag
+import net.minecraft.nbt.Tag
 import net.minecraft.network.chat.Component
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.effect.MobEffectInstance
@@ -45,15 +46,13 @@ object FoodThermalService {
     private const val DECAY = "decay"
     private const val LAST_TIME = "last_time"
     private const val RATE = "rate"
-    private const val WARM_SINCE = "warm_since"
     private const val VERSION = "version"
-    private const val LEGACY_PRESERVATION_RATE = "preservation_rate"
     private const val ACTIVE = "heat_pipes_food_active"
     private const val CURRENT_VERSION = 5
     private const val CARRIED_SETTLE_INTERVAL = 200
 
     /** Frozen food thaws after this much settled non-frozen storage before it can be eaten. */
-    internal const val THAW_TICKS = 1_200L
+    internal const val THAW_TICKS = FoodThawClock.WINDOW
 
     /** Thermal body temperature at or below this is frozen storage; at or below [COLD_K] is cold storage. */
     internal const val FROZEN_K = 273.15
@@ -108,14 +107,24 @@ object FoodThermalService {
     fun state(stack: ItemStack, storage: Storage, gameTime: Long): CompoundTag {
         val root = stack.orCreateTag
         val existing = root.getCompound(KEY)
-        if (existing.getInt(VERSION) == CURRENT_VERSION) return existing
-        val carriedDecay = existing.getDouble(DECAY).coerceIn(0.0, 2.5)
+        val carriedDecay = readDecay(existing)
+        if (isCurrent(existing)) {
+            val rate = readRate(existing)
+            val lastTime = readTime(existing)
+            existing.putDouble(DECAY, carriedDecay)
+            if (rate == null || lastTime == null || lastTime > gameTime) {
+                // An invalid rate or timestamp cannot bill a historical interval or imply frozen storage.
+                FoodThawClock.write(existing, FoodThawClock.remaining(existing, lastTime ?: -1L))
+                existing.putLong(LAST_TIME, gameTime)
+                if (rate == null) existing.putDouble(RATE, preservationRate(profile(stack), storage))
+            }
+            return existing
+        }
         existing.allKeys.toList().forEach(existing::remove)
         existing.putInt(VERSION, CURRENT_VERSION)
         existing.putDouble(DECAY, carriedDecay)
         existing.putLong(LAST_TIME, gameTime)
         existing.putDouble(RATE, preservationRate(profile(stack), storage))
-        existing.putLong(WARM_SINCE, 0L)
         root.put(KEY, existing)
         return existing
     }
@@ -124,16 +133,31 @@ object FoodThermalService {
     private fun thermalTag(stack: ItemStack): CompoundTag? = stack.tag?.getCompound(KEY)
         ?.takeIf { it.contains(DECAY) || it.getInt(VERSION) != 0 }
 
-    fun stage(stack: ItemStack): Stage = FoodAgePolicy.stage(thermalTag(stack)?.getDouble(DECAY) ?: 0.0)
+    private fun isCurrent(tag: CompoundTag): Boolean =
+        tag.contains(VERSION, Tag.TAG_INT.toInt()) && tag.getInt(VERSION) == CURRENT_VERSION
+
+    private fun readDecay(tag: CompoundTag?): Double = when {
+        tag == null || !tag.contains(DECAY) -> 0.0
+        !tag.contains(DECAY, Tag.TAG_ANY_NUMERIC.toInt()) -> FoodAgePolicy.normalizedDecay(Double.NaN)
+        else -> FoodAgePolicy.normalizedDecay(tag.getDouble(DECAY))
+    }
+
+    private fun readRate(tag: CompoundTag): Double? =
+        if (tag.contains(RATE, Tag.TAG_ANY_NUMERIC.toInt())) FoodAgePolicy.validRate(tag.getDouble(RATE)) else null
+
+    private fun readTime(tag: CompoundTag): Long? =
+        if (tag.contains(LAST_TIME, Tag.TAG_LONG.toInt())) tag.getLong(LAST_TIME).takeIf { it >= 0L } else null
+
+    fun stage(stack: ItemStack): Stage = FoodAgePolicy.stage(readDecay(thermalTag(stack)))
 
     fun isFrozen(stack: ItemStack): Boolean {
         if (profile(stack).days == null) return false
-        val tag = thermalTag(stack)?.takeIf { it.getInt(VERSION) == CURRENT_VERSION } ?: return false
+        val tag = thermalTag(stack)?.takeIf(::isCurrent) ?: return false
         return isFrozenTag(tag)
     }
 
     private fun isFrozenTag(tag: CompoundTag): Boolean =
-        tag.getLong(WARM_SINCE) != 0L || tag.getDouble(RATE) == 0.0
+        readRate(tag) == 0.0 || FoodThawClock.remaining(tag, readTime(tag) ?: -1L) != null
 
     /** Item-model tint: frozen food is visibly ice-blue; spoilage deepens from faded brown to near-black. */
     fun itemTint(stack: ItemStack): Int {
@@ -156,7 +180,8 @@ object FoodThermalService {
         val observing = com.goodcontent.heatpipes.diagnostics.PlaytestDiagnostics.LOG.enabled("food")
         val beforeDecay = if (observing) tag.getDouble(DECAY) else 0.0
         val beforeRate = if (observing) tag.getDouble(RATE) else 0.0
-        val elapsed = (gameTime - tag.getLong(LAST_TIME)).coerceAtLeast(0L)
+        val lastTime = tag.getLong(LAST_TIME)
+        val elapsed = if (tag.contains(LAST_TIME, Tag.TAG_LONG.toInt())) FoodThawClock.elapsed(gameTime, lastTime) else 0L
         profile.days?.let { days ->
             // Settle elapsed age under the category persisted at the last update. This
             // makes a late move into cold or frozen storage unable to erase warm time.
@@ -165,19 +190,13 @@ object FoodThermalService {
         }
         val frozenBefore = isFrozenTag(tag)
         val newRate = preservationRate(profile, storage)
-        when {
-            profile.days == null -> tag.putLong(WARM_SINCE, 0L)
-            // Frozen storage keeps the thaw clock reset; leaving it starts the thaw clock.
-            newRate == 0.0 -> tag.putLong(WARM_SINCE, 0L)
-            frozenBefore -> {
-                val warmSince = tag.getLong(WARM_SINCE)
-                when {
-                    warmSince == 0L -> tag.putLong(WARM_SINCE, gameTime)
-                    gameTime - warmSince >= THAW_TICKS -> tag.putLong(WARM_SINCE, 0L)
-                }
-            }
-            else -> tag.putLong(WARM_SINCE, 0L)
+        val remaining = when {
+            profile.days == null || newRate == 0.0 -> null
+            // Leaving frozen storage starts thaw even when game time is exactly zero.
+            tag.getDouble(RATE) == 0.0 -> THAW_TICKS
+            else -> FoodThawClock.advance(FoodThawClock.remaining(tag, lastTime), elapsed)
         }
+        FoodThawClock.write(tag, remaining)
         // The new category governs the following lazy interval. Retaining the prior rate
         // here would charge the first interval after a move at the old category's rate.
         tag.putLong(LAST_TIME, gameTime)
@@ -218,16 +237,12 @@ object FoodThermalService {
         if (!input.isEdible || !FoodItems.isDriedFoodSource(input)) return false
         val profile = profile(input)
         val lifetime = profile.days ?: return true
-        val stored = input.tag?.takeIf { it.contains(KEY) }?.getCompound(KEY) ?: return true
-        val decay = stored.getDouble(DECAY)
-        val elapsed = if (gameTime <= stored.getLong(LAST_TIME)) 0L else
-            runCatching { Math.subtractExact(gameTime, stored.getLong(LAST_TIME)) }.getOrDefault(Long.MAX_VALUE)
-        val rate = when {
-            stored.getInt(VERSION) == CURRENT_VERSION -> stored.getDouble(RATE).coerceIn(0.0, 1.0)
-            stored.contains(LEGACY_PRESERVATION_RATE) -> stored.getDouble(LEGACY_PRESERVATION_RATE).coerceIn(0.0, 1.0)
-            else -> 1.0
-        }
-        return FoodAgePolicy.remainsFresh(decay, elapsed, rate, lifetime)
+        val stored = thermalTag(input) ?: return true
+        val decay = readDecay(stored)
+        val rate = if (isCurrent(stored)) readRate(stored) else null
+        val lastTime = readTime(stored)
+        val elapsed = if (rate == null || lastTime == null) 0L else FoodThawClock.elapsed(gameTime, lastTime)
+        return FoodAgePolicy.remainsFresh(decay, elapsed, rate ?: 1.0, lifetime)
     }
 
     /** Cooking changes the ordinary item but must not reset its elapsed food state. */
@@ -235,7 +250,7 @@ object FoodThermalService {
     fun carryCookingState(input: ItemStack, output: ItemStack) {
         if (!input.isEdible || !output.isEdible) return
         val thermal = thermalTag(input) ?: return
-        output.orCreateTag.put(KEY, thermal.copy())
+        copyCookingState(CookingState(thermal, profile(input).days != null), output)
     }
 
     /** Inputs have already been settled by the commit-time typed adapter. Keep the complete
@@ -245,8 +260,23 @@ object FoodThermalService {
     fun carryOldestCookingState(inputs: List<ItemStack>, output: ItemStack) {
         if (!output.isEdible) return
         val oldest = (listOf(output) + inputs).asSequence().filter { it.isEdible }
-            .mapNotNull { thermalTag(it) }.maxByOrNull { it.getDouble(DECAY) } ?: return
-        output.orCreateTag.put(KEY, oldest.copy())
+            .mapNotNull { stack -> thermalTag(stack)?.let { CookingState(it, profile(stack).days != null) } }
+            .maxWithOrNull(compareBy<CookingState> { readDecay(it.tag) }.thenBy { it.perishable }) ?: return
+        copyCookingState(oldest, output)
+    }
+
+    private data class CookingState(val tag: CompoundTag, val perishable: Boolean)
+
+    private fun copyCookingState(source: CookingState, output: ItemStack) {
+        val copy = source.tag.copy()
+        val target = profile(output)
+        if (!source.perishable && target.days != null && isCurrent(copy)) {
+            // A shelf-stable zero rate is not evidence of ice. Keep a real existing output's thermal state if present.
+            val previous = thermalTag(output)?.takeIf(::isCurrent)
+            copy.putDouble(RATE, previous?.let(::readRate) ?: preservationRate(target, Storage.AMBIENT))
+            FoodThawClock.write(copy, previous?.let { FoodThawClock.remaining(it, readTime(it) ?: -1L) })
+        }
+        output.orCreateTag.put(KEY, copy)
     }
 
     /** Drying racks preserve the input's thermal state while producing a dried food. */
@@ -341,7 +371,14 @@ object FoodThermalService {
 
     @JvmStatic
     fun rebaseCookingClock(stack: ItemStack, now: Long) {
-        stack.tag?.getCompound(KEY)?.putLong(LAST_TIME, now)
+        val root = stack.tag ?: return
+        if (!root.contains(KEY, Tag.TAG_COMPOUND.toInt())) return
+        val tag = root.getCompound(KEY)
+        if (isCurrent(tag)) {
+            // Snapshot elapsed thaw from the last active settle, not from the login clock.
+            FoodThawClock.write(tag, FoodThawClock.remaining(tag, readTime(tag) ?: -1L))
+        }
+        tag.putLong(LAST_TIME, now)
     }
 
     internal fun rebaseCarriedFood(player: ServerPlayer, now: Long) {
@@ -360,8 +397,9 @@ object FoodThermalService {
     fun onBlockPlaced(event: BlockEvent.EntityPlaceEvent) {
         val level = event.level as? ServerLevel ?: return
         if (event.entity == null) return
+        val pos = event.pos.immutable()
         level.server.execute {
-            level.getBlockEntity(event.pos)?.let { activateInventory(it, reconcileNow = true) }
+            if (level.hasChunkAt(pos)) level.getBlockEntity(pos)?.let { activateInventory(it, reconcileNow = true) }
         }
     }
 
@@ -370,7 +408,7 @@ object FoodThermalService {
         val player = event.entity as? ServerPlayer ?: return
         if (player is FakePlayer) return
         val blockEntity = player.level().getBlockEntity(event.pos) ?: return
-        if (!isInventory(blockEntity)) return
+        if (hasUnopenedLoot(blockEntity) || !isInventory(blockEntity)) return
         activateInventory(blockEntity, reconcileNow = false)
         player.server.execute { reconcileBlockInventory(blockEntity, force = true) }
     }
@@ -378,28 +416,24 @@ object FoodThermalService {
     @JvmStatic
     fun onBlockEntityChanged(blockEntity: BlockEntity) {
         if (blockEntity.level?.isClientSide != false || blockEntity.isRemoved || reconciling.get()) return
-        // Machine containers may create food without a player opening them. Keep only
-        // unresolved generated-loot containers dormant until that loot is unpacked.
+        // Machine containers may create food without a player opening them. Reading the slots
+        // of a RandomizableContainerBlockEntity, even one marked ACTIVE, would unpack its loot.
+        val unopenedLoot = hasUnopenedLoot(blockEntity)
+        if (unopenedLoot) return
         if (!blockEntity.persistentData.getBoolean(ACTIVE)) {
-            val hasUnopenedLoot = blockEntity is RandomizableContainerBlockEntity &&
-                (blockEntity as com.goodcontent.heatpipes.mixin.minecraft.RandomizableContainerBlockEntityAccessor)
-                    .heatSyncLootTable != null
-            // Reading a RandomizableContainerBlockEntity's slots unpacks its loot table.
-            // Check this first so the guard itself cannot turn an unopened container into
-            // an opened one.
-            if (hasUnopenedLoot) return
-            val hasTrackedFood = inventoryFingerprint(blockEntity) != 0
-            if (!hasTrackedFood) return
-            if (!ContainerFoodAdmissionPolicy.shouldActivate(hasTrackedFood, hasUnopenedLoot)) return
+            if (!ContainerFoodAdmissionPolicy.shouldActivate(inventoryFingerprint(blockEntity) != 0, unopenedLoot)) return
             activateInventory(blockEntity, reconcileNow = false)
         }
         reconcileBlockInventory(blockEntity, force = false)
     }
 
     fun activateInventory(blockEntity: BlockEntity, reconcileNow: Boolean) {
-        if (!isInventory(blockEntity)) return
-        blockEntity.persistentData.putBoolean(ACTIVE, true)
-        blockEntity.setChanged()
+        if (blockEntity.isRemoved || hasUnopenedLoot(blockEntity) || !isInventory(blockEntity)) return
+        val data = blockEntity.persistentData
+        if (!data.getBoolean(ACTIVE)) {
+            data.putBoolean(ACTIVE, true)
+            blockEntity.setChanged()
+        }
         if (reconcileNow) reconcileBlockInventory(blockEntity, force = true)
     }
 
@@ -407,7 +441,7 @@ object FoodThermalService {
 
     private fun reconcileBlockInventory(blockEntity: BlockEntity, force: Boolean) {
         val level = blockEntity.level ?: return
-        if (level.isClientSide || blockEntity.isRemoved || reconciling.get()) return
+        if (level.isClientSide || blockEntity.isRemoved || reconciling.get() || hasUnopenedLoot(blockEntity)) return
         val before = inventoryFingerprint(blockEntity)
         if (!force && inventoryFingerprints[blockEntity] == before) return
         if (before == 0) {
@@ -432,16 +466,20 @@ object FoodThermalService {
             val writable = handler as? IItemHandlerModifiable ?: return@ifPresent
             val storage = containerStorage(level, blockEntity.blockPos)
             for (slot in 0 until writable.slots) {
-                val stack = writable.getStackInSlot(slot)
-                if (isTrackedFood(stack)) writable.setStackInSlot(slot, tick(stack, storage, gameTime))
+                FoodInventorySlots.update(writable, slot, ::isTrackedFood) { tick(it, storage, gameTime) }
             }
         }
     }
+
+    private fun hasUnopenedLoot(blockEntity: BlockEntity): Boolean =
+        blockEntity is RandomizableContainerBlockEntity &&
+            (blockEntity as com.goodcontent.heatpipes.mixin.minecraft.RandomizableContainerBlockEntityAccessor).heatSyncLootTable != null
 
     private fun isInventory(blockEntity: BlockEntity): Boolean =
         blockEntity is Container || blockEntity.getCapability(ForgeCapabilities.ITEM_HANDLER).isPresent
 
     private fun inventoryFingerprint(blockEntity: BlockEntity): Int {
+        if (hasUnopenedLoot(blockEntity)) return 0
         var result = 1
         var found = false
         fun add(slot: Int, stack: ItemStack) {

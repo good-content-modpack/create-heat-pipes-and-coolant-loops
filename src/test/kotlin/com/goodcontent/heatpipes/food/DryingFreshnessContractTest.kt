@@ -39,6 +39,34 @@ class DryingFreshnessContractTest {
     }
 
     @Test
+    fun `legacy read only eligibility matches same tick migration`() {
+        TestMinecraftBootstrap.bootstrap()
+        for (legacyVersion in listOf(0, 3, 4)) {
+            val stock = ItemStack(Items.BEEF)
+            val tag = FoodThermalService.state(stock, FoodThermalService.Storage.AMBIENT, 20)
+            if (legacyVersion == 0) tag.remove("version") else tag.putInt("version", legacyVersion)
+            tag.putDouble("decay", 0.9)
+            tag.putDouble("preservation_rate", 1.0)
+            val before = stock.tag!!.copy()
+            assertTrue(FoodThermalService.canDryAt(stock, 100_000))
+            assertEquals(before, stock.tag)
+            val settled = stock.copy()
+            FoodThermalService.settle(settled, FoodThermalService.Storage.AMBIENT, 100_000)
+            assertEquals(FoodThermalService.canDryAt(stock, 100_000), FoodThermalService.canDryAt(settled, 100_000))
+        }
+    }
+
+    @Test
+    fun `malformed saved decay cannot pass dry rack freshness`() {
+        TestMinecraftBootstrap.bootstrap()
+        val stock = ItemStack(Items.BEEF)
+        val tag = FoodThermalService.state(stock, FoodThermalService.Storage.AMBIENT, 0)
+        tag.putDouble("rate", Double.NaN)
+        tag.putDouble("decay", Double.NaN)
+        assertFalse(FoodThermalService.canDryAt(stock, 100_000))
+    }
+
+    @Test
     fun `Hexerei rack mixin checks freshness at its pinned recipe match boundary`() {
         val mixins = Files.readString(Path.of("src/main/resources/heat_pipes.mixins.json"))
         val mixin = Files.readString(

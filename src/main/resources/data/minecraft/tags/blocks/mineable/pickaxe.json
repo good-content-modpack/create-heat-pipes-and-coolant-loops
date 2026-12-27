@@ -1,0 +1,7 @@
+{
+  "replace": false,
+  "values": [
+    "heat_pipes:coolant_exchanger",
+    {"id": "heat_pipes:impossible_matter_transducer", "required": false}
+  ]
+}

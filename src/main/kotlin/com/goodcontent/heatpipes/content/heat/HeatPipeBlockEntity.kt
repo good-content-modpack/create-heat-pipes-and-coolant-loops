@@ -1,11 +1,13 @@
 package com.goodcontent.heatpipes.content.heat
 
+import com.goodcontent.heatpipes.HeatConfigLimits
 import com.goodcontent.heatpipes.HeatSyncConfig
 import com.goodcontent.heatpipes.HeatSyncRegistries
 import com.goodcontent.heatpipes.HeatSyncPipeThermalController
 import com.goodcontent.heatpipes.api.HeatBlockEntity
 import com.goodcontent.heatpipes.api.HeatCapabilities
 import com.goodcontent.heatpipes.api.IHeatStorage
+import com.goodcontent.heatpipes.api.HeatStateMath
 import com.simibubi.create.api.equipment.goggles.IHaveGoggleInformation
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
@@ -75,25 +77,29 @@ class HeatPipeBlockEntity(
     override fun getHeat(): Float = heat
 
     override fun addHeat(heat: Float) {
-        this.heat = boundedHeat(this.heat + heat)
-        setChanged()
+        if (!heat.isFinite()) return
+        setHeat((this.heat.toDouble() + heat).coerceIn(-Float.MAX_VALUE.toDouble(), Float.MAX_VALUE.toDouble()).toFloat())
     }
 
     override fun setHeat(heat: Float) {
-        this.heat = boundedHeat(heat)
+        if (!heat.isFinite()) return
+        val next = boundedHeat(heat)
+        if (next == this.heat) return
+        this.heat = next
         setChanged()
     }
 
     override fun extractHeat(amount: Float, simulate: Boolean): Float {
-        if (amount <= 0f) return 0f
-        val extracted = minOf(amount, (heat - minHeat()).coerceAtLeast(0f))
-        if (!simulate && extracted > 0f) {
-            setHeat(heat - extracted)
+        val debit = HeatStateMath.debit(heat, amount, minHeat()) ?: return 0f
+        if (!simulate) {
+            heat = debit.remaining
+            setChanged()
         }
-        return extracted
+        return debit.moved
     }
 
-    override fun maxHeat(): Float = maxOf(HeatSyncConfig.pipeMinHeat().toFloat(), surface.cappedCapacity(HeatSyncConfig.pipeMaxHeat().toFloat()))
+    override fun maxHeat(): Float = surfaceCapacity(HeatSyncConfig.pipeRange())
+    private fun surfaceCapacity(range: HeatConfigLimits.PipeRange): Float = maxOf(range.floor, surface.cappedCapacity(range.ceiling))
     override fun getThermalResistance(): Float = surface.resistance()
     override fun applySurface(transfer: Double, envelope: Double, validatedSettings: CompoundTag) {
         surface.apply(transfer, envelope, validatedSettings)
@@ -116,11 +122,12 @@ class HeatPipeBlockEntity(
         }
     }
 
-    private fun minHeat(): Float = HeatSyncConfig.pipeMinHeat().toFloat()
+    private fun minHeat(): Float = HeatSyncConfig.pipeRange().floor
 
     private fun boundedHeat(value: Float): Float {
-        val finiteValue = value.takeIf(Float::isFinite) ?: HeatSyncConfig.absoluteZeroOffset().toFloat()
-        return finiteValue.coerceIn(minHeat(), maxHeat())
+        val range = HeatSyncConfig.pipeRange()
+        val fallback = HeatSyncConfig.absoluteZeroOffset().toFloat().takeUnless(Float::isNaN) ?: range.floor
+        return (value.takeIf(Float::isFinite) ?: fallback).coerceIn(range.floor, surfaceCapacity(range))
     }
 
     private fun neutralHeat(): Float = boundedHeat(HeatSyncConfig.absoluteZeroOffset().toFloat())

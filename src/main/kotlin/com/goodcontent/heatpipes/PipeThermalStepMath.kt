@@ -13,17 +13,19 @@ object PipeThermalStepMath {
         minPipeHeat: Double,
         maxPipeHeat: Double
     ): Double {
-        var nextHeat = pipeHeat
-        if (neighborAverage != null) {
-            nextHeat += (neighborAverage - nextHeat) * networkEqualizationStrength
-        }
-        if (ambientHeat != null) {
-            nextHeat += (ambientHeat - nextHeat) * ambientBlendRate
-        }
-        if (sourceHeat != null) {
-            nextHeat += (sourceHeat - nextHeat) * coldSourcePullRate
-        }
-        nextHeat = (nextHeat - pipeLossPerTick).coerceAtLeast(minPipeHeat)
+        var nextHeat = blend(pipeHeat, neighborAverage, networkEqualizationStrength)
+        nextHeat = blend(nextHeat, ambientHeat, ambientBlendRate)
+        nextHeat = blend(nextHeat, sourceHeat, coldSourcePullRate)
+        if (pipeLossPerTick.isFinite()) nextHeat -= pipeLossPerTick
         return nextHeat.coerceIn(minPipeHeat, maxPipeHeat)
     }
+
+    private fun blend(current: Double, target: Double?, rate: Double): Double {
+        if (target == null || !target.isFinite() || !rate.isFinite() || rate == 0.0) return current
+        return (current + (target - current) * rate).takeIf(Double::isFinite) ?: current
+    }
+
+    /** Apply every changed value that can actually be stored; packet policy is separate. */
+    internal fun changedStorageHeat(current: Float, candidate: Double): Float? =
+        candidate.toFloat().takeIf { it.isFinite() && it != current }
 }

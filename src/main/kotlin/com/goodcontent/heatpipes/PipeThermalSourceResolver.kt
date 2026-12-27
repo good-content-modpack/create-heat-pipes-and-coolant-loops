@@ -15,19 +15,20 @@ object PipeThermalSourceResolver {
     /** Shared resolver for the live world and unloaded-neighbor native guard checks. */
     internal fun resolveAdjacentAverageTargetHeat(
         pos: BlockPos, isLoaded: (BlockPos) -> Boolean, getState: (BlockPos) -> BlockState,
-    ): Double? {
-        var totalHeat = 0.0
-        var sourceCount = 0
+    ): Double? = averageTargetHeat(DIRECTIONS.asSequence().mapNotNull { direction ->
+        val neighborPos = pos.relative(direction)
+        if (isLoaded(neighborPos)) targetHeatFor(getState(neighborPos)) else null
+    })
 
-        for (direction in DIRECTIONS) {
-            val neighborPos = pos.relative(direction)
-            if (!isLoaded(neighborPos)) continue
-            val targetHeat = targetHeatFor(getState(neighborPos)) ?: continue
-            totalHeat += targetHeat
-            sourceCount++
+    internal fun averageTargetHeat(targets: Sequence<Double>): Double? {
+        var average = 0.0
+        var count = 0
+        for (target in targets) {
+            if (!target.isFinite() || target < 0.0) continue
+            count++
+            average += (target - average) / count
         }
-
-        return if (sourceCount == 0) null else totalHeat / sourceCount
+        return if (count == 0) null else average
     }
 
     fun targetHeatFor(state: BlockState): Double? = when {

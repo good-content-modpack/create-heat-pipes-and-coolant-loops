@@ -4,10 +4,12 @@ import com.goodcontent.heatpipes.HeatSyncRegistries
 import com.goodcontent.heatpipes.api.HeatBlockEntity
 import com.goodcontent.heatpipes.api.HeatCapabilities
 import com.goodcontent.heatpipes.api.IHeatStorage
+import com.goodcontent.heatpipes.api.HeatStateMath
 import com.simibubi.create.api.equipment.goggles.IHaveGoggleInformation
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.nbt.CompoundTag
+import net.minecraft.nbt.Tag
 import net.minecraft.network.chat.Component
 import net.minecraft.network.protocol.Packet
 import net.minecraft.network.protocol.game.ClientGamePacketListener
@@ -23,12 +25,14 @@ class ConstantTemperatureBlockEntity(
     state: BlockState,
 ) : BlockEntity(HeatSyncRegistries.CONSTANT_TEMPERATURE_BLOCK_ENTITY.get(), pos, state), HeatBlockEntity,
     IHaveGoggleInformation {
-    private var heat: Float = 0f
+    private var heat: Float = targetTemperature(state)
     private var heatCapability: LazyOptional<IHeatStorage> = LazyOptional.of { this }
 
     override fun load(tag: CompoundTag) {
         super.load(tag)
-        heat = tag.getFloat(HEAT_KEY).coerceAtLeast(ABSOLUTE_ZERO)
+        val setpoint = targetTemperature(blockState)
+        val saved = if (tag.contains(HEAT_KEY, Tag.TAG_ANY_NUMERIC.toInt())) tag.getFloat(HEAT_KEY) else setpoint
+        heat = HeatStateMath.restore(saved, setpoint, TARGET_TEMPERATURE)
     }
 
     override fun saveAdditional(tag: CompoundTag) {
@@ -60,12 +64,14 @@ class ConstantTemperatureBlockEntity(
     override fun getHeat(): Float = heat
 
     override fun addHeat(heat: Float) {
-        this.heat = (this.heat + heat).coerceAtLeast(ABSOLUTE_ZERO)
-        setChanged()
+        HeatStateMath.delta(this.heat, heat, TARGET_TEMPERATURE)?.let(::setHeat)
     }
 
     override fun setHeat(heat: Float) {
-        this.heat = heat.coerceAtLeast(ABSOLUTE_ZERO)
+        if (!heat.isFinite()) return
+        val bounded = HeatStateMath.restore(heat, 0f, TARGET_TEMPERATURE)
+        if (bounded == this.heat) return
+        this.heat = bounded
         setChanged()
     }
 
@@ -80,19 +86,16 @@ class ConstantTemperatureBlockEntity(
 
     private fun serverTick() {
         val previousHeat = heat
-        heat = targetTemperature()
+        heat = targetTemperature(blockState)
         if (heat != previousHeat) setChanged()
         HeatBlockEntity.transferAround(this, false)
         if (heat != previousHeat) HeatBlockEntity.trySync(this)
     }
 
-    private fun targetTemperature(): Float {
-        val block = blockState.block as? ConstantTemperatureBlock
-        return (block?.setpoint ?: 0f).coerceAtLeast(ABSOLUTE_ZERO)
-    }
+    private fun targetTemperature(state: BlockState): Float =
+        HeatStateMath.restore((state.block as? ConstantTemperatureBlock)?.setpoint ?: 0f, 0f, TARGET_TEMPERATURE)
 
     companion object {
-        private const val ABSOLUTE_ZERO = 0f
         private const val HEAT_KEY = "Heat"
         private const val TARGET_TEMPERATURE = 10_000f
 

@@ -16,11 +16,9 @@ import com.goodcontent.heatpipes.api.HeatBlockEntity
 import com.goodcontent.heatpipes.content.heat.HeatPipeBlock
 import com.goodcontent.heatpipes.content.heat.HeatPipeBlockEntity
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
-import kotlin.math.abs
 
 object HeatSyncPipeThermalController {
     private const val UPDATE_INTERVAL_TICKS: Long = 20
-    private const val MIN_HEAT_DELTA: Double = 0.01
     private val trackedPipePositionsByLevel = mutableMapOf<ResourceKey<Level>, LongOpenHashSet>()
 
     @SubscribeEvent
@@ -129,10 +127,11 @@ object HeatSyncPipeThermalController {
     ) {
         // Neighbor exchange is settled exclusively by HeatBlockEntity.transferAround every
         // four ticks. This slower round applies only environmental inputs and passive loss.
+        val range = HeatSyncConfig.pipeRange()
         val updates = pipes.mapNotNull { pipe ->
-            val currentHeat = pipe.getHeat().toDouble()
+            val currentHeat = pipe.getHeat()
             val nextHeat = PipeThermalMath.step(
-                pipeHeat = currentHeat,
+                pipeHeat = currentHeat.toDouble(),
                 ambientHeat = AmbientHeatSampling.samplePipeHeat(level, pipe.blockPos),
                 neighborAverage = null,
                 sourceHeat = resolveSourceHeat(level, pipe.blockPos),
@@ -140,14 +139,15 @@ object HeatSyncPipeThermalController {
                 networkEqualizationStrength = 0.0,
                 coldSourcePullRate = coldSourcePullRate,
                 pipeLossPerTick = pipeLossPerTick,
-                minPipeHeat = HeatSyncConfig.pipeMinHeat(),
-                maxPipeHeat = HeatSyncConfig.pipeMaxHeat()
+                minPipeHeat = range.floor.toDouble(),
+                maxPipeHeat = range.ceiling.toDouble()
             )
-            if (abs(nextHeat - currentHeat) < MIN_HEAT_DELTA) null else pipe to nextHeat
+            PipeThermalStepMath.changedStorageHeat(currentHeat, nextHeat)?.let { pipe to it }
         }
         updates.forEach { (pipe, nextHeat) ->
-            pipe.setHeat(nextHeat.toFloat())
-            HeatBlockEntity.trySync(pipe)
+            val before = pipe.getHeat()
+            pipe.setHeat(nextHeat)
+            if (pipe.getHeat() != before) HeatBlockEntity.trySync(pipe)
         }
     }
 

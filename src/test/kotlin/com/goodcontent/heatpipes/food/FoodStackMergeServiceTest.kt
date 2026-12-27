@@ -1,6 +1,7 @@
 package com.goodcontent.heatpipes.food
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import net.minecraft.nbt.CompoundTag
@@ -88,6 +89,42 @@ class FoodStackMergeServiceTest {
 
         assertEquals((0.2 * 3 + 0.5 + 0.8 * 2) / 6, afterSecond.decay, 1.0e-9)
         assertEquals(30L, afterSecond.lastTime)
+    }
+
+    @Test
+    fun `split and recombine keep the outstanding thaw delay`() {
+        TestMinecraftBootstrap.bootstrap()
+        val ambient = FoodThermalService.Storage.AMBIENT
+        val stack = ItemStack(Items.APPLE, 4)
+        FoodThermalService.settle(stack, FoodThermalService.Storage.FROZEN, 0)
+        FoodThermalService.settle(stack, ambient, 0)
+        FoodThermalService.settle(stack, ambient, 400)
+        val source = stack.split(2)
+        val output = stack.copyWithCount(4)
+        FoodStackMergeService.mergeInto(output, stack, source, 2)
+        FoodThermalService.settle(output, ambient, 1199)
+        assertTrue(FoodThermalService.isFrozen(output))
+        FoodThermalService.settle(output, ambient, 1200)
+        assertFalse(FoodThermalService.isFrozen(output))
+        assertTrue(FoodThermalService.isFrozen(source))
+    }
+
+    @Test
+    fun `a warm destination cannot thaw frozen units immediately`() {
+        TestMinecraftBootstrap.bootstrap()
+        val ambient = FoodThermalService.Storage.AMBIENT
+        val destination = ItemStack(Items.APPLE)
+        val source = ItemStack(Items.APPLE, 2)
+        FoodThermalService.settle(destination, ambient, 500)
+        FoodThermalService.settle(source, FoodThermalService.Storage.FROZEN, 500)
+        val before = source.copy()
+        val output = destination.copyWithCount(2)
+        FoodStackMergeService.mergeInto(output, destination, source, 1)
+        FoodThermalService.settle(output, ambient, 1699)
+        assertTrue(FoodThermalService.isFrozen(output))
+        FoodThermalService.settle(output, ambient, 1700)
+        assertFalse(FoodThermalService.isFrozen(output))
+        assertTrue(ItemStack.matches(before, source))
     }
 
     private fun values(decay: Double, lastTime: Long) =

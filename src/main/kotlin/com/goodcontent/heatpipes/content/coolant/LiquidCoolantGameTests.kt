@@ -21,6 +21,7 @@ class LiquidCoolantGameTests {
     fun heatsWaterIntoHotWater(helper: GameTestHelper) {
         val exchangerPos = BlockPos(1, 1, 1)
         val blockEntity = placeExchanger(helper, exchangerPos)
+        verifyDemoCannotOverwriteOrLeavePartialPlacements(helper, exchangerPos)
 
         blockEntity.setHeat(500.0f)
         fillTank(blockEntity, FluidStack(net.minecraft.world.level.material.Fluids.WATER, FluidType.BUCKET_VOLUME))
@@ -101,6 +102,28 @@ class LiquidCoolantGameTests {
         fun recovered(event: com.goodcontent.heatpipes.api.event.CoolantRecoveryEvent) {
             if (event.position == pos) events.add(event)
         }
+    }
+
+    private fun verifyDemoCannotOverwriteOrLeavePartialPlacements(helper: GameTestHelper, occupied: BlockPos) {
+        val empty = occupied.relative(net.minecraft.core.Direction.EAST)
+        val air = net.minecraft.world.level.block.Blocks.AIR
+        val andesite = net.minecraft.world.level.block.Blocks.ANDESITE.defaultBlockState()
+        helper.setBlock(empty, air)
+        val emptyWorld = helper.absolutePos(empty)
+        val occupiedWorld = helper.absolutePos(occupied)
+        val commands = com.goodcontent.heatpipes.command.HeatSyncCommands
+        val rejected = commands.placeInEmptyFootprint(helper.level, linkedMapOf(emptyWorld to andesite, occupiedWorld to andesite)) {
+            error("Obstructed demo must not start seeding")
+        }
+        helper.assertTrue(rejected != null && helper.getBlockState(empty).isAir &&
+            helper.getBlockEntity(occupied) is CoolantExchangerBlockEntity,
+            "A late obstruction must leave all demo positions untouched")
+        val rolledBack = commands.placeInEmptyFootprint(helper.level, mapOf(emptyWorld to andesite)) {
+            check(helper.getBlockState(empty) == andesite)
+            error("deliberate seed failure")
+        }
+        helper.assertTrue(rolledBack != null && helper.getBlockState(empty).isAir,
+            "A failed seed must remove only the demo's own placements")
     }
 
     private fun placeExchanger(helper: GameTestHelper, pos: BlockPos): CoolantExchangerBlockEntity {

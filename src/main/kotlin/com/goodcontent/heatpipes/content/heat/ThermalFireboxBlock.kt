@@ -59,7 +59,9 @@ class ThermalFireboxBlock : BaseEntityBlock(
         if (firebox.extractFuel(true).isEmpty) return InteractionResult.PASS
         if (!level.isClientSide) {
             val extracted = firebox.extractFuel()
-            if (!player.addItem(extracted)) popResource(level, pos, extracted)
+            player.addItem(extracted)
+            // Delivery is a withdrawal, not a block drop: addItem may leave a partial remainder.
+            if (!extracted.isEmpty) player.drop(extracted, false)
         }
         return InteractionResult.sidedSuccess(level.isClientSide)
     }

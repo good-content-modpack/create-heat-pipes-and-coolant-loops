@@ -10,22 +10,22 @@ object CoolantExchangeLogic {
         maxHeat: Float,
         definition: LiquidCoolantDefinition,
     ): ExchangeResult? {
+        if (amount <= 0 || !currentHeat.isFinite() || currentHeat < 0f || !maxHeat.isFinite() || maxHeat < 0f) return null
         return when {
             definition.matchesCold(fluidId) -> {
-                val required = definition.heatRequired(amount)
-                if (currentHeat < required) {
-                    null
-                } else {
-                    ExchangeResult(definition.hotFluid, currentHeat - required)
-                }
+                val required = definition.heatRequired(amount) ?: return null
+                if (currentHeat < required) return null
+                val remaining = currentHeat - required
+                if (remaining >= currentHeat) null else ExchangeResult(definition.hotFluid, remaining)
             }
 
             definition.matchesHot(fluidId) -> {
-                val released = definition.coolingRequired(amount)
-                if (currentHeat + released > maxHeat) {
+                val released = definition.coolingRequired(amount) ?: return null
+                val next = currentHeat + released
+                if (!next.isFinite() || next <= currentHeat || next > maxHeat) {
                     null
                 } else {
-                    ExchangeResult(definition.coldFluid, currentHeat + released)
+                    ExchangeResult(definition.coldFluid, next)
                 }
             }
 

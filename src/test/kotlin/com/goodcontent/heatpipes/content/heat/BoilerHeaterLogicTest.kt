@@ -40,6 +40,18 @@ class BoilerHeaterLogicTest {
     }
 
     @Test
+    fun `positive heater cost must produce an actual stored debit`() {
+        assertEquals(BoilerHeatDelivery(0, 0f, Float.POSITIVE_INFINITY), BoilerHeaterLogic.deliver(Float.POSITIVE_INFINITY, true, settings))
+        val tiny = settings.copy(thirdCost = Float.MIN_VALUE)
+        assertEquals(BoilerHeatDelivery(0, 0f, 400f), BoilerHeaterLogic.deliver(400f, true, tiny))
+        assertEquals(BoilerHeatDelivery(0, 0f, 400f), BoilerHeaterLogic.deliver(400f, true, tiny.copy(thirdCost = Float.NaN)))
+        assertEquals(BoilerHeatDelivery(3, 0f, 400f), BoilerHeaterLogic.deliver(400f, true, tiny.copy(thirdCost = 0f)))
+        val next = Math.nextDown(400f)
+        assertEquals(BoilerHeatDelivery(3, 400f - next, next),
+            BoilerHeaterLogic.deliver(400f, true, tiny.copy(thirdCost = 400f - next)))
+    }
+
+    @Test
     fun `multiple heaters aggregate independently`() {
         val deliveries = listOf(200f, 300f, 400f).map { BoilerHeaterLogic.deliver(it, true, settings) }
         assertEquals(6, deliveries.sumOf { it.strength })

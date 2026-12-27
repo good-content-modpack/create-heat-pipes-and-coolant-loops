@@ -95,6 +95,15 @@ class FoodAgePolicyTest {
     }
 
     @Test
+    fun invalidDecayIsNotFreshAndInvalidRatesCannotFreezeAValidClock() {
+        assertEquals(FoodThermalService.Stage.STALE, FoodAgePolicy.stage(Double.NaN))
+        assertEquals(FoodThermalService.Stage.STALE, FoodAgePolicy.stage(Double.POSITIVE_INFINITY))
+        assertEquals(1.0, FoodAgePolicy.advanceDecay(Double.NaN, 0, 1.0, ordinary.days))
+        assertEquals(0.5, FoodAgePolicy.advanceDecay(0.25, 6_000, Double.NaN, ordinary.days))
+        assertEquals(0.5, FoodAgePolicy.advanceDecay(0.25, 6_000, Double.NEGATIVE_INFINITY, ordinary.days))
+    }
+
+    @Test
     fun decayIsBoundedAtConversionThreshold() {
         assertEquals(2.5, FoodAgePolicy.advanceDecay(2.49, 24_000, 1.0, ordinary.days))
         assertEquals(FoodThermalService.Stage.CONVERTED, FoodAgePolicy.stage(2.5))

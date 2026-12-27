@@ -43,12 +43,14 @@ internal object CarriedFoodWalk {
     }
 
     fun walkHandler(handler: IItemHandler, transform: (ItemStack) -> ItemStack, seen: MutableSet<Any>, depth: Int) {
-        if (depth > MAX_DEPTH || !seen.add(handler)) return
+        if (depth > MAX_DEPTH || handler !is IItemHandlerModifiable || !seen.add(handler)) return
         for (slot in 0 until handler.slots) {
-            val stack = handler.getStackInSlot(slot)
-            val next = transform(stack)
-            if (next !== stack && handler is IItemHandlerModifiable) handler.setStackInSlot(slot, next)
-            descend(next, transform, seen, depth)
+            FoodInventorySlots.update(handler, slot, shouldVisit = { true }) { detached ->
+                val next = transform(detached)
+                // Finish nested updates before comparing or publishing to a handler that may copy its input.
+                descend(next, transform, seen, depth)
+                next
+            }
         }
     }
 

@@ -25,6 +25,38 @@ class PipeThermalStepMathTest {
     }
 
     @Test
+    fun `invalid and disabled influences do not cancel passive loss`() {
+        val stepped = PipeThermalStepMath.step(100.0, ambientHeat = Double.NaN,
+            neighborAverage = Double.NEGATIVE_INFINITY, sourceHeat = Double.POSITIVE_INFINITY,
+            ambientBlendRate = 0.5, networkEqualizationStrength = 0.5, coldSourcePullRate = 0.0,
+            pipeLossPerTick = 0.5, minPipeHeat = 0.0, maxPipeHeat = 400.0)
+        assertEquals(99.5, stepped)
+    }
+
+    @Test
+    fun `invalid rates and overflowing terms are skipped independently`() {
+        val stepped = PipeThermalStepMath.step(100.0, ambientHeat = 1000.0, neighborAverage = 30.0,
+            sourceHeat = Double.MAX_VALUE, ambientBlendRate = Double.NaN, networkEqualizationStrength = 0.0,
+            coldSourcePullRate = 2.0, pipeLossPerTick = Double.NaN, minPipeHeat = 0.0, maxPipeHeat = 400.0)
+        assertEquals(100.0, stepped)
+    }
+
+    @Test
+    fun `representable losses below one hundredth still accumulate`() {
+        var current = 100f
+        repeat(3) {
+            val stepped = PipeThermalStepMath.step(current.toDouble(), ambientBlendRate = 0.0,
+                networkEqualizationStrength = 0.0, coldSourcePullRate = 0.0,
+                pipeLossPerTick = 0.005, minPipeHeat = 0.0, maxPipeHeat = 400.0)
+            current = checkNotNull(PipeThermalStepMath.changedStorageHeat(current, stepped))
+        }
+        assertEquals(99.985f, current, 0.0001f)
+        assertEquals(null, PipeThermalStepMath.changedStorageHeat(current, Double.NaN))
+        assertEquals(null, PipeThermalStepMath.changedStorageHeat(current, Double.MAX_VALUE))
+        assertEquals(null, PipeThermalStepMath.changedStorageHeat(current, current.toDouble()))
+    }
+
+    @Test
     fun `step clamps to configured minimum after loss`() {
         assertEquals(
             0.0,

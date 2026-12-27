@@ -22,7 +22,7 @@ object BoilerHeaterLogic {
     }
 
     fun deliver(storedHeat: Float, boilerRequestsHeat: Boolean, settings: BoilerHeaterSettings): BoilerHeatDelivery {
-        if (!boilerRequestsHeat) return BoilerHeatDelivery(0, 0f, storedHeat)
+        if (!boilerRequestsHeat || !storedHeat.isFinite()) return BoilerHeatDelivery(0, 0f, storedHeat)
         val strength = strength(storedHeat, settings)
         val cost = when (strength) {
             1 -> settings.firstCost
@@ -30,8 +30,11 @@ object BoilerHeaterLogic {
             3 -> settings.thirdCost
             else -> 0f
         }
-        if (strength == 0 || cost < 0f || storedHeat < cost) return BoilerHeatDelivery(0, 0f, storedHeat)
-        return BoilerHeatDelivery(strength, cost, (storedHeat - cost).coerceAtLeast(0f))
+        if (strength == 0 || !cost.isFinite() || cost < 0f || storedHeat < cost) return BoilerHeatDelivery(0, 0f, storedHeat)
+        val remaining = storedHeat - cost
+        val consumed = storedHeat - remaining
+        if (cost > 0f && consumed <= 0f) return BoilerHeatDelivery(0, 0f, storedHeat)
+        return BoilerHeatDelivery(strength, consumed, remaining)
     }
 
     fun comparatorOutput(storedHeat: Float, maxHeat: Float): Int {

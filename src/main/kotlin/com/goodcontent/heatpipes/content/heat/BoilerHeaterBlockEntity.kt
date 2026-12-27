@@ -4,6 +4,7 @@ import com.goodcontent.heatpipes.HeatSyncConfig
 import com.goodcontent.heatpipes.HeatSyncRegistries
 import com.goodcontent.heatpipes.api.HeatBlockEntity
 import com.goodcontent.heatpipes.api.HeatCapabilities
+import com.goodcontent.heatpipes.api.HeatStateMath
 import com.goodcontent.heatpipes.api.IHeatStorage
 import com.simibubi.create.api.equipment.goggles.IHaveGoggleInformation
 import com.simibubi.create.content.fluids.tank.FluidTankBlockEntity
@@ -38,7 +39,7 @@ class BoilerHeaterBlockEntity(
     override fun load(tag: CompoundTag) {
         super.load(tag)
         surface.load(tag)
-        heat = tag.getFloat(HEAT_KEY).coerceIn(0f, maxHeat())
+        heat = HeatStateMath.restore(tag.getFloat(HEAT_KEY), AMBIENT_HEAT, maxHeat())
         lastDeliveredStrength = tag.getInt(STRENGTH_KEY).coerceIn(0, 3)
         active = tag.getBoolean(ACTIVE_KEY)
         lastComparatorOutput = BoilerHeaterLogic.comparatorOutput(heat, maxHeat())
@@ -72,7 +73,7 @@ class BoilerHeaterBlockEntity(
     }
 
     override fun getHeat(): Float = heat
-    override fun maxHeat(): Float = surface.cappedCapacity(HeatSyncConfig.boilerHeaterMaxHeat())
+    override fun maxHeat(): Float = surface.cappedCapacity(HeatSyncConfig.boilerHeater().capacity)
     override fun getThermalResistance(): Float = surface.resistance()
     override fun applySurface(transfer: Double, envelope: Double, validatedSettings: CompoundTag) {
         surface.apply(transfer, envelope, validatedSettings)
@@ -85,9 +86,10 @@ class BoilerHeaterBlockEntity(
     override fun envelopeRatio(): Float = surface.envelopeRatio()
     override fun canConnect(side: Direction?): Boolean = side != Direction.UP
 
-    override fun addHeat(heat: Float) = setHeat(this.heat + heat)
+    override fun addHeat(heat: Float) { HeatStateMath.delta(this.heat, heat, maxHeat())?.let(::setHeat) }
 
     override fun setHeat(heat: Float) {
+        if (!heat.isFinite()) return
         val clamped = heat.coerceIn(0f, maxHeat())
         if (this.heat == clamped) return
         this.heat = clamped
@@ -116,7 +118,8 @@ class BoilerHeaterBlockEntity(
         val tank = level?.getBlockEntity(blockPos.above()) as? FluidTankBlockEntity
         val controller = tank?.controllerBE
         val boilerRequestsHeat = boilerRequestsHeatOverride ?: (controller?.boiler?.isActive == true)
-        val delivery = BoilerHeaterLogic.deliver(heat, boilerRequestsHeat, HeatSyncConfig.boilerHeaterSettings())
+        val settings = HeatSyncConfig.boilerHeater()
+        val delivery = BoilerHeaterLogic.deliver(heat, boilerRequestsHeat, settings.tiers)
         val previousStrength = lastDeliveredStrength
         val previousActive = active
 

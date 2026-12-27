@@ -14,7 +14,6 @@ object FoodStackMergeService {
     private const val DECAY = "decay"
     private const val LAST_TIME = "last_time"
     private const val RATE = "rate"
-    private const val WARM_SINCE = "warm_since"
     private const val VERSION = "version"
     private const val LEGACY_PRESERVATION_RATE = "preservation_rate"
     private const val CURRENT_VERSION = 5
@@ -24,6 +23,7 @@ object FoodStackMergeService {
         val lastTime: Long,
         val rate: Double,
         val present: Boolean,
+        val thawRemaining: Long? = null,
     )
 
     @JvmStatic
@@ -58,10 +58,12 @@ object FoodStackMergeService {
 
         val thermal = CompoundTag()
         thermal.putInt(VERSION, CURRENT_VERSION)
-        thermal.putDouble(DECAY, merged.decay.coerceIn(0.0, 2.5))
+        thermal.putDouble(DECAY, FoodAgePolicy.normalizedDecay(merged.decay))
         thermal.putLong(LAST_TIME, merged.lastTime)
         thermal.putDouble(RATE, target.rate)
-        thermal.putLong(WARM_SINCE, 0L)
+        // Units that are still colder must not become edible by merging with a warm target.
+        val thawRemaining = maxOf(destination.thawRemaining ?: 0L, source.thawRemaining ?: 0L)
+        FoodThawClock.write(thermal, thawRemaining.takeIf { it > 0L && target.rate > 0.0 })
         output.orCreateTag.put(KEY, thermal)
     }
 
@@ -83,16 +85,17 @@ object FoodStackMergeService {
     private fun read(stack: ItemStack): ThermalValues {
         val tag = stack.tag?.getCompound(KEY)?.takeIf { it.getInt(VERSION) == CURRENT_VERSION || it.getInt(VERSION) == 3 || it.getInt(VERSION) == 4 }
             ?: return ThermalValues(0.0, 0L, 1.0, present = false)
-        return ThermalValues(
-            decay = tag.getDouble(DECAY).coerceIn(0.0, 2.5),
-            lastTime = tag.getLong(LAST_TIME),
-            rate = when {
-                tag.contains(RATE) -> tag.getDouble(RATE).takeIf { it in 0.0..1.0 } ?: 1.0
-                tag.contains(LEGACY_PRESERVATION_RATE) -> tag.getDouble(LEGACY_PRESERVATION_RATE).takeIf { it in 0.0..1.0 } ?: 1.0
-                else -> 1.0
-            },
-            present = true,
-        )
+        val lastTime = tag.getLong(LAST_TIME)
+        val rate = when {
+            tag.contains(RATE) -> tag.getDouble(RATE).takeIf { it in 0.0..1.0 } ?: 1.0
+            tag.contains(LEGACY_PRESERVATION_RATE) -> tag.getDouble(LEGACY_PRESERVATION_RATE).takeIf { it in 0.0..1.0 } ?: 1.0
+            else -> 1.0
+        }
+        val thawRemaining = if (tag.getInt(VERSION) == CURRENT_VERSION && FoodThermalService.profile(stack).days != null) {
+            if (rate == 0.0) FoodThawClock.WINDOW else FoodThawClock.remaining(tag, lastTime)
+        } else null
+        return ThermalValues(decay = FoodAgePolicy.normalizedDecay(tag.getDouble(DECAY)), lastTime = lastTime,
+            rate = rate, present = true, thawRemaining = thawRemaining)
     }
 
     private fun tagWithoutThermalState(stack: ItemStack): CompoundTag? {

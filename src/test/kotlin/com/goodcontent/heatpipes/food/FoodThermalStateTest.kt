@@ -50,6 +50,62 @@ class FoodThermalStateTest {
         assertFalse(FoodThermalService.isFrozen(stack), "frozen food must become eatable once the thaw window passes")
     }
 
+    @Test
+    fun `leaving storage at tick zero starts a thaw and offline time does not complete it`() {
+        TestMinecraftBootstrap.bootstrap()
+        val stack = ItemStack(Items.APPLE)
+        val ambient = FoodThermalService.Storage.AMBIENT
+        FoodThermalService.settle(stack, FoodThermalService.Storage.FROZEN, 0)
+        FoodThermalService.settle(stack, ambient, 0)
+        assertTrue(FoodThermalService.isFrozen(stack))
+        FoodThermalService.settle(stack, ambient, 400)
+        FoodThermalService.rebaseCookingClock(stack, 25_000)
+        FoodThermalService.settle(stack, ambient, 25_799)
+        assertTrue(FoodThermalService.isFrozen(stack))
+        FoodThermalService.settle(stack, ambient, 25_800)
+        assertFalse(FoodThermalService.isFrozen(stack))
+    }
+
+    @Test
+    fun `legacy thaw records migrate using their last active timestamp`() {
+        TestMinecraftBootstrap.bootstrap()
+        val stack = ItemStack(Items.APPLE)
+        val ambient = FoodThermalService.Storage.AMBIENT
+        val tag = FoodThermalService.state(stack, ambient, 700)
+        tag.putLong("warm_since", 100)
+        assertTrue(FoodThermalService.isFrozen(stack))
+        FoodThermalService.rebaseCookingClock(stack, 10_000)
+        assertFalse(tag.contains("warm_since"))
+        FoodThermalService.settle(stack, ambient, 10_599)
+        assertTrue(FoodThermalService.isFrozen(stack))
+        FoodThermalService.settle(stack, ambient, 10_600)
+        assertFalse(FoodThermalService.isFrozen(stack))
+    }
+
+    @Test
+    fun `malformed v5 rate and clock do not freeze food or charge an invalid interval`() {
+        TestMinecraftBootstrap.bootstrap()
+        val apple = ItemStack(Items.APPLE)
+        val ambient = FoodThermalService.Storage.AMBIENT
+        val tag = FoodThermalService.state(apple, ambient, 0)
+        tag.putDouble("decay", 0.25)
+        tag.putDouble("rate", Double.NaN)
+        tag.putLong("last_time", Long.MIN_VALUE)
+        assertFalse(FoodThermalService.isFrozen(apple))
+        FoodThermalService.settle(apple, ambient, 24_000)
+        assertEquals(0.25, decayOf(apple))
+        assertEquals(1.0, tag.getDouble("rate"))
+        assertEquals(24_000L, tag.getLong("last_time"))
+        FoodThermalService.settle(apple, ambient, 30_000)
+        assertEquals(0.5, decayOf(apple))
+        tag.putString("rate", "frozen")
+        tag.putDouble("decay", Double.NaN)
+        assertFalse(FoodThermalService.isFrozen(apple))
+        assertEquals(FoodThermalService.Stage.STALE, FoodThermalService.stage(apple))
+        FoodThermalService.settle(apple, ambient, 30_000)
+        assertEquals(1.0, decayOf(apple))
+    }
+
     private fun decayOf(stack: ItemStack): Double =
         stack.tag!!.getCompound("heat_pipes_food").getDouble("decay")
 }

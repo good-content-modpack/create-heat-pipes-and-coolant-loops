@@ -52,6 +52,24 @@ class CookingAgeApiTest {
         CookingAgeApi.transfer(listOf(CookingAgeApi.Input(ItemStack(Items.STICK), FoodThermalService.Storage.AMBIENT)), output, 500)
         assertEquals(before, output.tag)
     }
+    @Test fun `shelf stable ingredients do not mark a perishable result frozen`() {
+        TestMinecraftBootstrap.bootstrap()
+        val ambient = FoodThermalService.Storage.AMBIENT
+        val kelp = ItemStack(Items.DRIED_KELP)
+        val produce = ItemStack(Items.CARROT)
+        FoodThermalService.state(kelp, ambient, 100).putDouble("decay", 0.6)
+        FoodThermalService.state(produce, ambient, 100).putDouble("decay", 0.6)
+        for (inputs in listOf(listOf(kelp, produce), listOf(produce, kelp), listOf(kelp))) {
+            val result = ItemStack(Items.BREAD)
+            CookingAgeApi.transfer(inputs.map { CookingAgeApi.Input(it, ambient) }, result, 100)
+            assertFalse(FoodThermalService.isFrozen(result))
+            assertEquals(0.6, result.tag!!.getCompound("heat_pipes_food").getDouble("decay"))
+        }
+        val frozen = FoodThermalService.Storage.FROZEN
+        val result = ItemStack(Items.BREAD)
+        CookingAgeApi.transfer(listOf(CookingAgeApi.Input(kelp, ambient), CookingAgeApi.Input(produce, frozen)), result, 100)
+        assertTrue(FoodThermalService.isFrozen(result))
+    }
     companion object {
         @JvmStatic fun main(args: Array<String>) {
             val tests = CookingAgeApiTest()
@@ -59,7 +77,8 @@ class CookingAgeApiTest {
             tests.`existing older result cannot be rejuvenated by fresh ingredient`()
             tests.`empty nonfood inputs cannot overwrite existing clocks`()
             tests.`equal decay cannot rebase an existing output clock`()
-            println("CookingAgeApiTest: 4 PASS (Minecraft bootstrap JVM tests; not native cooking acceptance)")
+            tests.`shelf stable ingredients do not mark a perishable result frozen`()
+            println("CookingAgeApiTest: 5 PASS (Minecraft bootstrap JVM tests; not native cooking acceptance)")
         }
     }
 }

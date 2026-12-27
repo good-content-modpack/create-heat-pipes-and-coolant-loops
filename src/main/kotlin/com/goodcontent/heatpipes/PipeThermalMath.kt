@@ -18,18 +18,21 @@ object PipeThermalMath {
         ambientHeat: Double? = null,
         neighborAverage: Double? = null,
         sourceHeat: Double? = null
-    ): Double = step(
-        pipeHeat = pipeHeat,
-        ambientHeat = ambientHeat,
-        neighborAverage = neighborAverage,
-        sourceHeat = sourceHeat,
-        ambientBlendRate = HeatSyncConfig.ambientBlendRate(),
-        networkEqualizationStrength = HeatSyncConfig.networkEqualizationStrength(),
-        coldSourcePullRate = HeatSyncConfig.coldSourcePullRate(),
-        pipeLossPerTick = HeatSyncConfig.pipeLossPerTick(),
-        minPipeHeat = HeatSyncConfig.pipeMinHeat(),
-        maxPipeHeat = HeatSyncConfig.pipeMaxHeat()
-    )
+    ): Double {
+        val range = HeatSyncConfig.pipeRange()
+        return step(
+            pipeHeat = pipeHeat,
+            ambientHeat = ambientHeat,
+            neighborAverage = neighborAverage,
+            sourceHeat = sourceHeat,
+            ambientBlendRate = HeatSyncConfig.ambientBlendRate(),
+            networkEqualizationStrength = HeatSyncConfig.networkEqualizationStrength(),
+            coldSourcePullRate = HeatSyncConfig.coldSourcePullRate(),
+            pipeLossPerTick = HeatSyncConfig.pipeLossPerTick(),
+            minPipeHeat = range.floor.toDouble(),
+            maxPipeHeat = range.ceiling.toDouble()
+        )
+    }
 
     fun step(
         pipeHeat: Double,
@@ -55,8 +58,8 @@ object PipeThermalMath {
         maxPipeHeat = maxPipeHeat
     )
 
-    fun clamp(pipeHeat: Double): Double = pipeHeat.coerceIn(
-        HeatSyncConfig.pipeMinHeat(),
-        HeatSyncConfig.pipeMaxHeat()
-    )
+    fun clamp(pipeHeat: Double): Double {
+        val range = HeatSyncConfig.pipeRange()
+        return pipeHeat.coerceIn(range.floor.toDouble(), range.ceiling.toDouble())
+    }
 }

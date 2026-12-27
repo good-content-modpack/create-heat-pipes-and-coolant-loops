@@ -13,8 +13,11 @@ data class LiquidCoolantDefinition(
     val coolingPerBucket: Float,
 ) {
     init {
-        require(heatPerBucket > 0f) { "heat_per_bucket must be > 0 for $id" }
-        require(coolingPerBucket > 0f) { "cooling_per_bucket must be > 0 for $id" }
+        require(coldFluid != EMPTY_FLUID_ID && hotFluid != EMPTY_FLUID_ID) {
+            "cold_fluid and hot_fluid must not be minecraft:empty for $id"
+        }
+        require(heatPerBucket.isFinite() && heatPerBucket > 0f) { "heat_per_bucket must be finite and > 0 for $id" }
+        require(coolingPerBucket.isFinite() && coolingPerBucket > 0f) { "cooling_per_bucket must be finite and > 0 for $id" }
         require(coolingPerBucket <= heatPerBucket) {
             "cooling_per_bucket must be <= heat_per_bucket for $id"
         }
@@ -25,11 +28,13 @@ data class LiquidCoolantDefinition(
 
     fun matchesHot(fluidId: ResourceLocation): Boolean = hotFluid == fluidId
 
-    fun heatRequired(amount: Int): Float = scalePerBucket(heatPerBucket, amount)
+    fun heatRequired(amount: Int): Float? = scalePerBucket(heatPerBucket, amount)
 
-    fun coolingRequired(amount: Int): Float = scalePerBucket(coolingPerBucket, amount)
+    fun coolingRequired(amount: Int): Float? = scalePerBucket(coolingPerBucket, amount)
 
     companion object {
+        private val EMPTY_FLUID_ID = ResourceLocation.parse("minecraft:empty")
+
         fun fromJson(id: ResourceLocation, json: JsonObject): LiquidCoolantDefinition {
             return LiquidCoolantDefinition(
                 id = id,
@@ -40,8 +45,12 @@ data class LiquidCoolantDefinition(
             )
         }
 
-        private fun scalePerBucket(value: Float, amount: Int): Float {
-            return value * amount.toFloat() / FluidType.BUCKET_VOLUME.toFloat()
+        private fun scalePerBucket(value: Float, amount: Int): Float? {
+            if (amount <= 0) return null
+            // Scale before narrowing, and report unavailable rather than producing an infinite or zero quote.
+            val scaled = value.toDouble() * amount / FluidType.BUCKET_VOLUME
+            if (scaled > Float.MAX_VALUE) return null
+            return scaled.toFloat().takeIf { it > 0f }
         }
     }
 }

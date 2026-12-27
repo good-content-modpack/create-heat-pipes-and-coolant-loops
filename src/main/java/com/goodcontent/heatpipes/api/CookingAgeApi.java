@@ -9,7 +9,10 @@ import java.util.function.Consumer;
 /** Commit-time age transfer. Carriers reuse existing child clocks, never a new root food profile. */
 public final class CookingAgeApi {
     public record Input(ItemStack stack, FoodThermalService.Storage storage) {
-        public Input { Objects.requireNonNull(stack); Objects.requireNonNull(storage); }
+        public Input {
+            Objects.requireNonNull(stack); Objects.requireNonNull(storage);
+            if (stack.isEmpty()) throw new IllegalArgumentException("Empty paid age input");
+        }
     }
     public interface Carrier {
         boolean handles(ItemStack stack);
@@ -45,7 +48,9 @@ public final class CookingAgeApi {
         private final Set<ItemStack> active = Collections.newSetFromMap(new IdentityHashMap<>());
         private int nodes;
         private final List<ItemStack> leaves = new ArrayList<>();
+        Walk(int roots) { nodes = roots; }
         ItemStack copy(ItemStack source, Consumer<ItemStack> leaf, int depth) {
+            if (source.isEmpty()) throw new IllegalArgumentException("Empty paid age input");
             if (depth > MAX_DEPTH || ++nodes > MAX_NODES) throw new IllegalArgumentException("Cooking age carrier traversal bound exceeded");
             if (!active.add(source)) throw new IllegalArgumentException("Cyclic cooking age carrier");
             try {
@@ -76,7 +81,7 @@ public final class CookingAgeApi {
     private static boolean updateCarrier(ItemStack stack, Consumer<ItemStack> operation) {
         Carrier adapter = carrier(stack);
         if (adapter == null) return false;
-        ItemStack changed = new Walk().copy(stack, operation, 0);
+        ItemStack changed = new Walk(0).copy(stack, operation, 0);
         adapter.write(stack, List.copyOf(adapter.read(changed)));
         return true;
     }
@@ -85,11 +90,12 @@ public final class CookingAgeApi {
      * receive the settled paid input copies. No inputs are consumed or mutated here. */
     public static ItemStack transfer(List<Input> inputs, ItemStack output, long gameTime) {
         Objects.requireNonNull(inputs); Objects.requireNonNull(output);
-        Walk walk = new Walk();
+        Carrier adapter = carrier(output);
+        int inputDepth = adapter == null ? 0 : 1; // The published carrier is itself a tree node.
+        Walk walk = new Walk(inputDepth);
         List<ItemStack> settled = new ArrayList<>();
         for (Input input : inputs) settled.add(walk.copy(input.stack(),
-                child -> FoodThermalService.INSTANCE.settle(child, input.storage(), gameTime), 0));
-        Carrier adapter = carrier(output);
+                child -> FoodThermalService.INSTANCE.settle(child, input.storage(), gameTime), inputDepth));
         if (adapter != null) adapter.write(output, List.copyOf(settled));
         else FoodThermalService.carryOldestCookingState(walk.leaves, output);
         return output;

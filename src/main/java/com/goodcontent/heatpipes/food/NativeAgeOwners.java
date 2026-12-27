@@ -35,8 +35,9 @@ public final class NativeAgeOwners {
             }
             public List<ItemStack> read(ItemStack stack) {
                 if (!stack.hasTag() || !stack.getTag().contains(CHILDREN)) return List.of();
-                if (!stack.getTag().contains(CHILDREN, Tag.TAG_LIST)) throw new IllegalArgumentException("Corrupt native cup age children");
-                ListTag saved = stack.getTag().getList(CHILDREN, Tag.TAG_COMPOUND);
+                if (!(stack.getTag().get(CHILDREN) instanceof ListTag saved)
+                        || (!saved.isEmpty() && saved.getElementType() != Tag.TAG_COMPOUND))
+                    throw new IllegalArgumentException("Corrupt native cup age children");
                 if (saved.size() > 10) throw new IllegalArgumentException("Native cup age children exceed paid inputs");
                 List<ItemStack> result = new ArrayList<>();
                 for (Tag row : saved) {
@@ -49,7 +50,10 @@ public final class NativeAgeOwners {
             public void write(ItemStack stack, List<ItemStack> children) {
                 if (children.size() > 10) throw new IllegalArgumentException("Native cup paid age children exceeded");
                 ListTag saved = new ListTag();
-                for (ItemStack child : children) saved.add(child.save(new CompoundTag()));
+                for (ItemStack child : children) {
+                    if (child.isEmpty()) throw new IllegalArgumentException("Empty paid age child");
+                    saved.add(child.save(new CompoundTag()));
+                }
                 stack.getOrCreateTag().put(CHILDREN, saved);
             }
         });

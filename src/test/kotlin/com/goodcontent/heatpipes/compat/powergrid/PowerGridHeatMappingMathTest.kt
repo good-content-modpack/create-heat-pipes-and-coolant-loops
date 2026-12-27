@@ -61,6 +61,17 @@ class PowerGridHeatMappingMathTest {
     }
 
     @Test
+    fun `inverted equal fractional and oversized configured limits stay finite and ordered`() {
+        for ((minimum, maximum) in listOf(300.1 to 100.0, 300.1 to 300.1, Double.MAX_VALUE to Double.MAX_VALUE)) {
+            val range = PowerGridHeatMappingMath.heatRange(minimum, maximum)
+            assertTrue(range.start.isFinite())
+            assertEquals(range.start, range.endInclusive)
+            assertEquals(range.start, PowerGridHeatMappingMath.temperatureToHeat(22f, 22.0, 100.0, 1.0, minimum, maximum))
+            assertEquals(range.start, PowerGridHeatMappingMath.temperatureToHeat(Float.NaN, 22.0, 100.0, 1.0, minimum, maximum))
+        }
+    }
+
+    @Test
     fun `mapping is invertible inside the configured range`() {
         val temperature = PowerGridHeatMappingMath.heatToTemperature(
             heat = 250f,

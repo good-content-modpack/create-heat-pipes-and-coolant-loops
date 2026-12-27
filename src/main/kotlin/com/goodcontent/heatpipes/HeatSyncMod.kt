@@ -11,6 +11,7 @@ import com.goodcontent.heatpipes.content.coolant.LiquidCoolantManager
 import com.mojang.logging.LogUtils
 import net.minecraftforge.event.AddReloadListenerEvent
 import net.minecraftforge.event.RegisterCommandsEvent
+import net.minecraftforge.common.ForgeConfigSpec
 import net.minecraftforge.common.MinecraftForge
 import net.minecraftforge.fml.common.Mod
 import net.minecraftforge.fml.ModList
@@ -18,6 +19,7 @@ import net.minecraftforge.fml.config.ModConfig
 import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext
 import net.minecraftforge.fml.loading.FMLEnvironment
 import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent
+import net.minecraftforge.fml.event.config.ModConfigEvent
 import org.slf4j.Logger
 
 @Mod(HeatSyncMod.MOD_ID)
@@ -34,6 +36,8 @@ class HeatSyncMod(modLoadingContext: FMLJavaModLoadingContext) {
 
         modLoadingContext.registerConfig(ModConfig.Type.COMMON, HeatSyncConfig.SPEC)
         modBus.addListener(::onCommonSetup)
+        modBus.addListener(::onConfigLoading)
+        modBus.addListener(::onConfigReloading)
         MinecraftForge.EVENT_BUS.addListener(::onAddReloadListeners)
         MinecraftForge.EVENT_BUS.addListener(::onRegisterCommands)
         MinecraftForge.EVENT_BUS.register(HeatSyncPipeThermalController)
@@ -53,6 +57,14 @@ class HeatSyncMod(modLoadingContext: FMLJavaModLoadingContext) {
         com.goodcontent.heatpipes.food.NativeAgeOwners.register()
 
         LOGGER.info("Loaded mod {}", MOD_ID)
+    }
+
+    private fun onConfigLoading(event: ModConfigEvent.Loading) {
+        if (event.config.getSpec<ForgeConfigSpec>() === HeatSyncConfig.SPEC) HeatSyncConfig.refreshLimits()
+    }
+
+    private fun onConfigReloading(event: ModConfigEvent.Reloading) {
+        if (event.config.getSpec<ForgeConfigSpec>() === HeatSyncConfig.SPEC) HeatSyncConfig.refreshLimits()
     }
 
     private fun onAddReloadListeners(event: AddReloadListenerEvent) {

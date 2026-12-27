@@ -83,6 +83,30 @@ class CookingAgeCarrierTest {
         assertFailsWith<IllegalArgumentException> { CookingAgeApi.settleCarrier(tooDeep, FoodThermalService.Storage.AMBIENT, 200) }
         assertEquals(before, tooDeep.tag)
     }
+    @Test fun `transfer reserves the wrapper depth before publishing paid children`() = withCarrier {
+        var tree = ItemStack(Items.BEEF)
+        repeat(31) { tree = carrier(tree) }
+        val max = ItemStack(Items.PAPER)
+        CookingAgeApi.transfer(listOf(CookingAgeApi.Input(tree, FoodThermalService.Storage.AMBIENT)), max, 0)
+        assertTrue(CookingAgeApi.settleCarrier(max, FoodThermalService.Storage.AMBIENT, 100))
+        val unchanged = max.tag!!.copy()
+        assertFailsWith<IllegalArgumentException> {
+            CookingAgeApi.transfer(listOf(CookingAgeApi.Input(max, FoodThermalService.Storage.AMBIENT)), max, 200)
+        }
+        assertEquals(unchanged, max.tag)
+    }
+    @Test fun `empty paid stack cannot be published even when emptied after capture`() = withCarrier {
+        val source = ItemStack(Items.BEEF)
+        val captured = CookingAgeApi.Input(source, FoodThermalService.Storage.AMBIENT)
+        source.shrink(1)
+        val output = carrier(ItemStack(Items.BREAD))
+        val unchanged = output.tag!!.copy()
+        assertFailsWith<IllegalArgumentException> {
+            CookingAgeApi.Input(ItemStack.EMPTY, FoodThermalService.Storage.AMBIENT)
+        }
+        assertFailsWith<IllegalArgumentException> { CookingAgeApi.transfer(listOf(captured), output, 100) }
+        assertEquals(unchanged, output.tag)
+    }
     @Test fun `nested login rebase preserves active time only aging`() = withCarrier {
         val food = ItemStack(Items.BEEF)
         FoodThermalService.state(food, FoodThermalService.Storage.AMBIENT, 0).putDouble("decay", .4)
@@ -93,6 +117,21 @@ class CookingAgeCarrierTest {
         assertEquals(.4, state(leaf).getDouble("decay"))
         assertEquals(100000, state(leaf).getLong("last_time"))
     }
+    @Test fun `a nested carrier retains the remaining thaw delay after login`() = withCarrier {
+        val food = ItemStack(Items.BEEF)
+        val ambient = FoodThermalService.Storage.AMBIENT
+        FoodThermalService.settle(food, FoodThermalService.Storage.FROZEN, 50)
+        FoodThermalService.settle(food, ambient, 100)
+        val batch = carrier(carrier(food))
+        FoodThermalService.settle(batch, ambient, 400)
+        assertTrue(CookingAgeApi.rebaseCarrier(batch, 100_000))
+        fun leaf() = adapter.read(adapter.read(batch).single()).single()
+        FoodThermalService.settle(batch, ambient, 100_899)
+        assertTrue(FoodThermalService.isFrozen(leaf()))
+        FoodThermalService.settle(batch, ambient, 100_900)
+        assertFalse(FoodThermalService.isFrozen(leaf()))
+    }
+
     @Test fun `duplicate late overlap and edible carriers fail closed`() = withCarrier {
         assertFailsWith<IllegalArgumentException> { CookingAgeApi.registerCarrier(ResourceLocation("test", "paid_batch"), adapter) }
         CookingAgeApi.registerCarrier(ResourceLocation("test", "overlap"), adapter)
@@ -114,9 +153,12 @@ class CookingAgeCarrierTest {
             tests.`nested carrier retains rotten ingredient identity without converting children`()
             tests.`cycles fail before changing original payload`()
             tests.`depth32 accepts and depth33 rejects without publication`()
+            tests.`transfer reserves the wrapper depth before publishing paid children`()
+            tests.`empty paid stack cannot be published even when emptied after capture`()
             tests.`nested login rebase preserves active time only aging`()
+            tests.`a nested carrier retains the remaining thaw delay after login`()
             tests.`duplicate late overlap and edible carriers fail closed`()
-            println("CookingAgeCarrierTest: 7 PASS (bootstrap JVM, not native acceptance)")
+            println("CookingAgeCarrierTest: 10 PASS (bootstrap JVM, not native acceptance)")
         }
     }
 }

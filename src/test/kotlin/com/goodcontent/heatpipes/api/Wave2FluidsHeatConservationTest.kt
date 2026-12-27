@@ -1,6 +1,8 @@
 package com.goodcontent.heatpipes.api
 
+import net.minecraft.core.Direction
 import kotlin.test.Test
+import kotlin.test.fail
 import kotlin.test.assertEquals
 
 /** Reproduces the native pipe heat floor and a receiver with limited space. */
@@ -45,6 +47,52 @@ class Wave2FluidsHeatConservationTest {
         assertEquals(199f, sender.getHeat())
         assertEquals(148f, receiver.getHeat())
         assertEquals(347f, sender.getHeat() + receiver.getHeat())
+    }
+
+    @Test
+    fun `invalid quotes never reach commitment or later capability calls`() {
+        val sender = Reservoir(200f, 0f, 400f)
+        val receiver = Reservoir(100f, 0f, 400f)
+        for (invalid in listOf(Float.NaN, Float.POSITIVE_INFINITY, -1f, 81f)) {
+            val badSender = object : IHeatStorage by sender {
+                override fun extractHeat(amount: Float, simulate: Boolean): Float {
+                    if (!simulate) fail("Invalid sender quote admitted a committed extraction")
+                    return invalid
+                }
+            }
+            val uncalledReceiver = object : IHeatStorage by receiver {
+                override fun addHeat(amount: Float, simulate: Boolean): Float = fail("Invalid sender quote reached receiver")
+            }
+            assertEquals(0f, HeatBlockEntity.settleHeat(badSender, uncalledReceiver, 80f))
+            val badReceiver = object : IHeatStorage by receiver {
+                override fun addHeat(amount: Float, simulate: Boolean): Float {
+                    if (!simulate) fail("Invalid receiver quote admitted committed insertion")
+                    return invalid
+                }
+            }
+            assertEquals(0f, HeatBlockEntity.settleHeat(sender, badReceiver, 80f))
+        }
+        assertEquals(200f, sender.getHeat())
+        assertEquals(100f, receiver.getHeat())
+    }
+
+    @Test
+    fun `nonrefundable output is not debited and native excess can be restored`() {
+        val sender = Reservoir(200f, 0f, 400f)
+        val receiver = Reservoir(147f, 0f, 150f, actualAcceptLimit = 1f)
+        val oneWay = object : IHeatStorage by sender { override fun canAdd(side: Direction?) = side != Direction.WEST }
+        assertEquals(0f, HeatBlockEntity.settleHeat(oneWay, receiver, 80f, Direction.WEST))
+        assertEquals(200f, sender.getHeat())
+        val overheated = object : HeatBlockEntity {
+            private var heat = 450f
+            override fun getHeat() = heat
+            override fun maxHeat() = 400f
+            override fun addHeat(heat: Float) { this.heat += heat }
+            override fun setHeat(heat: Float) { this.heat = heat }
+        }
+        assertEquals(1f, HeatBlockEntity.settleHeat(overheated, receiver, 80f))
+        assertEquals(449f, overheated.getHeat())
+        assertEquals(148f, receiver.getHeat())
     }
 
     @Test

@@ -128,5 +128,12 @@ class CoolantExchangeLogicTest {
         assertEquals(20.0f, result.resultingHeat)
     }
 
+    @Test
+    fun doesNotConvertWhenTheStoredHeatCannotRepresentTheChange() {
+        val tiny = definition.copy(heatPerBucket = Float.MIN_VALUE, coolingPerBucket = Float.MIN_VALUE)
+        assertNull(CoolantExchangeLogic.computeExchange(tiny.coldFluid, 1000, 500f, 800f, tiny))
+        assertNull(CoolantExchangeLogic.computeExchange(tiny.hotFluid, 1000, 100f, 800f, tiny))
+    }
+
     private fun id(value: String): ResourceLocation = ResourceLocation.parse(value)
 }

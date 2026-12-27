@@ -8,6 +8,7 @@ import appeng.api.networking.IInWorldGridNodeHost
 import appeng.api.networking.IManagedGridNode
 import appeng.api.util.AECableType
 import com.goodcontent.heatpipes.HeatSyncConfig
+import com.goodcontent.heatpipes.HeatSyncMod
 import com.goodcontent.heatpipes.HeatSyncAe2Registries
 import com.goodcontent.heatpipes.api.HeatBlockEntity
 import com.goodcontent.heatpipes.api.HeatCapabilities
@@ -49,14 +50,21 @@ class ImpossibleMatterTransducerBlockEntity(
         .setExposedOnSides(EnumSet.allOf(Direction::class.java))
         .setIdlePowerUsage(0.0)
 
-    private val feStorage = object : EnergyStorage(HeatSyncConfig.transducerFeCapacity()) {
+    private var unbinding = false
+    private val containment = HeatSyncConfig.transducerContainment()
+    private val feStorage = object : EnergyStorage(containment.capacity) {
+        fun restoreStored(amount: Int) { energy = containment.restore(amount) }
+        fun settleContainment(amount: Int): Int = super.extractEnergy(amount, false)
+
         override fun receiveEnergy(maxReceive: Int, simulate: Boolean): Int {
+            if (unbinding || maxReceive <= 0 || !containment.hasRoom(energyStored)) return 0
             val received = super.receiveEnergy(maxReceive, simulate)
             if (!simulate && received > 0) { setChanged(); HeatBlockEntity.trySync(this@ImpossibleMatterTransducerBlockEntity) }
             return received
         }
 
         override fun extractEnergy(maxExtract: Int, simulate: Boolean): Int {
+            if (unbinding || maxExtract <= 0) return 0
             val extracted = super.extractEnergy(maxExtract, simulate)
             if (!simulate && extracted > 0) { setChanged(); HeatBlockEntity.trySync(this@ImpossibleMatterTransducerBlockEntity) }
             return extracted
@@ -64,6 +72,7 @@ class ImpossibleMatterTransducerBlockEntity(
     }
     private var heat = AMBIENT_HEAT
     private var pendingAe = 0.0
+    private var pendingAeBlocked = false
     private var heatCapability: LazyOptional<IHeatStorage> = LazyOptional.of { this }
     private var feCapability: LazyOptional<EnergyStorage> = LazyOptional.of { feStorage }
 
@@ -83,9 +92,10 @@ class ImpossibleMatterTransducerBlockEntity(
 
     override fun load(tag: CompoundTag) {
         super.load(tag)
-        heat = tag.getFloat(HEAT_KEY).coerceAtLeast(0f)
-        pendingAe = tag.getDouble(PENDING_AE_KEY).coerceAtLeast(0.0)
-        feStorage.receiveEnergy(tag.getInt(FE_KEY).coerceAtLeast(0), false)
+        heat = tag.getFloat(HEAT_KEY).takeIf(Float::isFinite)?.coerceAtLeast(0f) ?: AMBIENT_HEAT
+        pendingAe = tag.getDouble(PENDING_AE_KEY).takeIf(Double::isFinite)?.coerceAtLeast(0.0) ?: 0.0
+        pendingAeBlocked = pendingAe > 0 && tag.getBoolean(AE_SETTLEMENT_BLOCKED_KEY)
+        feStorage.restoreStored(tag.getInt(FE_KEY))
         mainNode.loadFromNBT(tag.getCompound(GRID_NODE_KEY))
     }
 
@@ -93,6 +103,7 @@ class ImpossibleMatterTransducerBlockEntity(
         super.saveAdditional(tag)
         tag.putFloat(HEAT_KEY, heat)
         tag.putDouble(PENDING_AE_KEY, pendingAe)
+        if (pendingAeBlocked) tag.putBoolean(AE_SETTLEMENT_BLOCKED_KEY, true)
         tag.putInt(FE_KEY, feStorage.energyStored)
         val nodeTag = CompoundTag()
         mainNode.saveToNBT(nodeTag)
@@ -127,13 +138,16 @@ class ImpossibleMatterTransducerBlockEntity(
     override fun maxHeat(): Float = HeatSyncConfig.transducerMaxHeat()
 
     override fun addHeat(heat: Float) {
-        this.heat = (this.heat + heat).coerceAtLeast(0f)
-        setChanged()
+        if (heat.isFinite()) setHeat((this.heat.toDouble() + heat).coerceIn(0.0, Float.MAX_VALUE.toDouble()).toFloat())
     }
 
     override fun setHeat(heat: Float) {
-        this.heat = heat.coerceAtLeast(0f)
-        setChanged()
+        if (!heat.isFinite()) return
+        val next = heat.coerceAtLeast(0f)
+        if (next != this.heat) {
+            this.heat = next
+            setChanged()
+        }
     }
 
     override fun addToGoggleTooltip(tooltip: MutableList<Component>, isPlayerSneaking: Boolean): Boolean {
@@ -142,11 +156,25 @@ class ImpossibleMatterTransducerBlockEntity(
     }
 
     private fun injectPending(): Boolean {
+        if (pendingAeBlocked) return false
         if (pendingAe <= 0.0) return true
         val grid = mainNode.grid ?: return false
-        val overflow = grid.energyService.injectPower(pendingAe, Actionable.MODULATE)
-        pendingAe = overflow.coerceAtLeast(0.0)
-        setChanged()
+        val retained = try {
+            EnergyLadderMath.retainedAfterInjection(pendingAe, grid.energyService.injectPower(pendingAe, Actionable.MODULATE))
+        } catch (invalid: RuntimeException) {
+            null
+        }
+        if (retained == null) {
+            // Cannot know how much the grid committed. Quarantine rather than repeatedly injecting the same AE.
+            pendingAeBlocked = true
+            setChanged()
+            HeatSyncMod.LOGGER.warn("Transducer at {} retained unsettled AE after an invalid grid response", blockPos)
+            return false
+        }
+        if (retained != pendingAe) {
+            pendingAe = retained
+            setChanged()
+        }
         return pendingAe <= MIN_AE
     }
 
@@ -168,32 +196,35 @@ class ImpossibleMatterTransducerBlockEntity(
         val previousFe = feStorage.energyStored
         try {
             HeatBlockEntity.transferAround(this, false)
-            if (!injectPending()) return
+            if (meltIfUnsafe() || !injectPending()) return
             val grid = mainNode.grid ?: return
             val source = source() ?: return
-            val preview = source.unbind(HeatSyncConfig.transducerUnitsPerTick(), true)
-            val plan = EnergyLadderMath.planUnbinding(
-                availableUnits = preview.units(),
-                previewAe = preview.ae(),
-                previewHeat = preview.heat(),
+            val fePerUnit = containment.fee
+            val plan = EnergyLadderMath.exactUnbinding(
                 storedFe = feStorage.energyStored,
-                fePerUnit = HeatSyncConfig.transducerFePerUnit(),
-                gridDemandAe = grid.energyService.getEnergyDemand(preview.ae()),
+                fePerUnit = fePerUnit,
                 unitsPerTick = HeatSyncConfig.transducerUnitsPerTick(),
-            )
-            if (plan.units <= 0) return
+                preview = { source.unbind(it, true) },
+                gridDemand = { grid.energyService.getEnergyDemand(it) },
+            ) ?: return
+            if (feStorage.energyStored.toLong() / fePerUnit < plan.request) return
 
-            val containment = feStorage.extractEnergy(plan.containmentFe, false)
-            if (containment != plan.containmentFe) return
-            val actual = source.unbind(plan.units, false)
-            if (actual.units() <= 0 || actual.units() > plan.units || actual.ae() > plan.ae + MIN_AE) return
+            // No other owner may debit the reserved FE while the source is committing. Charge only actual units.
+            unbinding = true
+            val actual = try {
+                source.unbind(plan.request, false).also { result ->
+                    feStorage.settleContainment(EnergyLadderMath.committedFe(result.units(), plan.request, fePerUnit))
+                }
+            } finally { unbinding = false }
+            if (actual.units() <= 0) return
+            if (actual.units() > plan.quote.units() || actual.ae() > plan.quote.ae() + MIN_AE || actual.heat() > plan.quote.heat())
+                HeatSyncMod.LOGGER.warn("Impossible matter source at transducer {} exceeded its quote; retaining committed yield", blockPos)
 
             pendingAe += actual.ae()
             addHeat(actual.heat())
+            setChanged()
             injectPending()
-            if (heat > maxHeat()) {
-                level?.setBlockAndUpdate(blockPos, Blocks.LAVA.defaultBlockState())
-            }
+            meltIfUnsafe()
         } finally {
             // Exchange, FE containment and source-owned unbinding can change this machine
             // independently; a quiet isolated transducer must not emit idle packets.
@@ -202,12 +233,19 @@ class ImpossibleMatterTransducerBlockEntity(
         }
     }
 
+    private fun meltIfUnsafe(): Boolean {
+        if (heat <= maxHeat()) return false
+        level?.setBlockAndUpdate(blockPos, Blocks.LAVA.defaultBlockState())
+        return true
+    }
+
     companion object {
         private const val AMBIENT_HEAT = 100f
         private const val MIN_AE = 0.000_001
         private const val HEAT_KEY = "Heat"
         private const val FE_KEY = "ContainmentFE"
         private const val PENDING_AE_KEY = "PendingAE"
+        private const val AE_SETTLEMENT_BLOCKED_KEY = "PendingAEUncertain"
         private const val GRID_NODE_KEY = "GridNode"
 
         @JvmStatic

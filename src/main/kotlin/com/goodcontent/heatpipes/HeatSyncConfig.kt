@@ -1,6 +1,5 @@
 package com.goodcontent.heatpipes
 
-import com.goodcontent.heatpipes.content.heat.BoilerHeaterSettings
 import net.minecraftforge.common.ForgeConfigSpec
 
 object HeatSyncConfig {
@@ -46,6 +45,7 @@ object HeatSyncConfig {
     private val boilerHeaterThirdCostValue: ForgeConfigSpec.DoubleValue
 
     val SPEC: ForgeConfigSpec
+    @Volatile private var limits = HeatConfigLimits()
 
     init {
         builder.push("mapping")
@@ -59,7 +59,7 @@ object HeatSyncConfig {
             .comment("Minimum pipe heat. Zero is absolute zero in the bridge model.")
             .defineInRange("pipe_min_heat", 0.0, 0.0, Double.MAX_VALUE)
         pipeMaxHeatValue = builder
-            .comment("Maximum pipe heat.")
+            .comment("Maximum pipe heat; must be strictly above pipe_min_heat at Float precision.")
             .defineInRange("pipe_max_heat", 400.0, 0.0, Double.MAX_VALUE)
         builder.pop()
 
@@ -86,10 +86,10 @@ object HeatSyncConfig {
 
         builder.push("impossible_transducer")
         transducerFeCapacityValue = builder
-            .comment("Containment-only Forge Energy buffer. FE is never converted into AE.")
+            .comment("Containment-only Forge Energy buffer; must cover fe_per_unit. Capacity and fee apply together when a transducer loads.")
             .defineInRange("fe_capacity", 100_000, 1, Int.MAX_VALUE)
         transducerFePerUnitValue = builder
-            .comment("Containment FE consumed per finite source-owned unbinding unit.")
+            .comment("Containment FE consumed per finite source-owned unbinding unit; cannot exceed fe_capacity.")
             .defineInRange("fe_per_unit", 2_000, 1, Int.MAX_VALUE)
         transducerUnitsPerTickValue = builder
             .comment("Fixed maximum unbinding units per transducer per tick; scale by parallel blocks.")
@@ -172,9 +172,27 @@ object HeatSyncConfig {
 
     fun csToHeatScale(): Double = csToHeatScaleValue.get()
 
-    fun pipeMinHeat(): Double = pipeMinHeatValue.get()
+    @Synchronized
+    internal fun refreshLimits() {
+        val last = limits
+        fun <T> keepLast(group: String, configured: T?, previous: T): T {
+            if (configured != null) return configured
+            HeatSyncMod.LOGGER.warn("Ignoring invalid {} settings; keeping {}", group, previous)
+            return previous
+        }
+        limits = HeatConfigLimits(
+            keepLast("mapping pipe heat range", HeatConfigLimits.pipeRange(pipeMinHeatValue.get(), pipeMaxHeatValue.get()), last.pipes),
+            keepLast("boiler_heater thresholds, costs and capacity", HeatConfigLimits.boiler(boilerHeaterMaxHeatValue.get(),
+                boilerHeaterFirstThresholdValue.get(), boilerHeaterSecondThresholdValue.get(), boilerHeaterThirdThresholdValue.get(),
+                boilerHeaterFirstCostValue.get(), boilerHeaterSecondCostValue.get(), boilerHeaterThirdCostValue.get()), last.boiler),
+            keepLast("impossible_transducer FE capacity and fee", HeatConfigLimits.containment(transducerFeCapacityValue.get(),
+                transducerFePerUnitValue.get()), last.transducer),
+        )
+    }
 
-    fun pipeMaxHeat(): Double = maxOf(pipeMaxHeatValue.get(), pipeMinHeat())
+    internal fun pipeRange(): HeatConfigLimits.PipeRange = limits.pipes
+    fun pipeMinHeat(): Double = pipeRange().floor.toDouble()
+    fun pipeMaxHeat(): Double = pipeRange().ceiling.toDouble()
 
     fun ambientBlendRate(): Double = ambientBlendRateValue.get()
 
@@ -214,22 +232,11 @@ object HeatSyncConfig {
 
     fun pneumaticHeatPerKelvin(): Double = pneumaticHeatPerKelvinValue.get()
 
-    fun transducerFeCapacity(): Int = transducerFeCapacityValue.get()
-
-    fun transducerFePerUnit(): Int = transducerFePerUnitValue.get()
+    internal fun transducerContainment(): HeatConfigLimits.Containment = limits.transducer
 
     fun transducerUnitsPerTick(): Long = transducerUnitsPerTickValue.get().toLong()
 
-    fun transducerMaxHeat(): Float = transducerMaxHeatValue.get().toFloat()
+    fun transducerMaxHeat(): Float = com.goodcontent.heatpipes.api.HeatStateMath.configuredMaximum(transducerMaxHeatValue.get(), 400f)
 
-    fun boilerHeaterMaxHeat(): Float = boilerHeaterMaxHeatValue.get().toFloat()
-
-    fun boilerHeaterSettings(): BoilerHeaterSettings = BoilerHeaterSettings(
-        firstThreshold = boilerHeaterFirstThresholdValue.get().toFloat(),
-        secondThreshold = boilerHeaterSecondThresholdValue.get().toFloat(),
-        thirdThreshold = boilerHeaterThirdThresholdValue.get().toFloat(),
-        firstCost = boilerHeaterFirstCostValue.get().toFloat(),
-        secondCost = boilerHeaterSecondCostValue.get().toFloat(),
-        thirdCost = boilerHeaterThirdCostValue.get().toFloat(),
-    )
+    internal fun boilerHeater(): HeatConfigLimits.Boiler = limits.boiler
 }

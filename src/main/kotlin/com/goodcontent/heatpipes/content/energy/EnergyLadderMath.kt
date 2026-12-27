@@ -1,5 +1,6 @@
 package com.goodcontent.heatpipes.content.energy
 
+import com.goodcontent.heatpipes.api.impossible.ImpossibleUnbindingResult
 import kotlin.math.floor
 import kotlin.math.min
 
@@ -11,6 +12,38 @@ data class UnbindingPlan(
 )
 
 object EnergyLadderMath {
+    internal data class ExactUnbinding(val request: Long, val quote: ImpossibleUnbindingResult)
+
+    /** Every candidate is quoted at the exact request used for a later commit. */
+    internal fun exactUnbinding(
+        storedFe: Int,
+        fePerUnit: Int,
+        unitsPerTick: Long,
+        preview: (Long) -> ImpossibleUnbindingResult,
+        gridDemand: (Double) -> Double,
+    ): ExactUnbinding? {
+        if (storedFe <= 0 || fePerUnit <= 0 || unitsPerTick <= 0) return null
+        var request = min(unitsPerTick, storedFe.toLong() / fePerUnit)
+        while (request > 0) {
+            val quote = preview(request)
+            if (quote.units() <= 0 || quote.units() > request || quote.ae() <= 0) return null
+            val demand = gridDemand(quote.ae())
+            if (!demand.isFinite() || demand <= 0) return null
+            if (demand >= quote.ae()) return ExactUnbinding(request, quote)
+            request = quote.units() / 2 // Strictly less work even for a non-linear provider.
+        }
+        return null
+    }
+
+    internal fun committedFe(units: Long, authorized: Long, fePerUnit: Int): Int {
+        if (fePerUnit <= 0) return 0
+        val payable = minOf(units, authorized, Int.MAX_VALUE.toLong() / fePerUnit).coerceAtLeast(0)
+        return (payable * fePerUnit).toInt()
+    }
+
+    internal fun retainedAfterInjection(offered: Double, overflow: Double): Double? =
+        overflow.takeIf { it.isFinite() && it >= 0 && it <= offered }
+
     fun planUnbinding(
         availableUnits: Long,
         previewAe: Double,
