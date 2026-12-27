@@ -21,9 +21,9 @@ class HeatTransferBoundaryContractTest {
     @Test fun `cold source state is never queried before loaded guard`() {
         val source = Files.readString(root.resolve("PipeThermalSourceResolver.kt"))
         assertTrue(source.contains("level::isLoaded, level::getBlockState"))
-        val loaded = source.indexOf("if (!isLoaded(neighborPos)) continue")
-        val state = source.indexOf("getState(neighborPos)")
-        assertTrue(loaded >= 0 && state > loaded)
+        val guard = "if (isLoaded(neighborPos)) targetHeatFor(getState(neighborPos)) else null"
+        assertTrue(source.contains(guard))
+        assertTrue(!source.replace(guard, "").contains("getState(neighborPos)"))
     }
 
     @Test fun `native exchange syncs changed endpoints only`() {

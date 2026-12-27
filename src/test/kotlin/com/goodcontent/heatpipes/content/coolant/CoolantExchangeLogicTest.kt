@@ -14,6 +14,16 @@ class CoolantExchangeLogicTest {
         coolingPerBucket = 320.0f,
     )
 
+    @Test fun rejectsInvalidBoundsAndExchangesTooSmallToChangeTheStoredFloat() {
+        for (fluid in listOf(definition.coldFluid, definition.hotFluid)) {
+            for (bad in listOf(-1f, Float.NaN, Float.POSITIVE_INFINITY)) {
+                assertNull(CoolantExchangeLogic.computeExchange(fluid, 1000, bad, 800f, definition))
+                assertNull(CoolantExchangeLogic.computeExchange(fluid, 1000, 500f, bad, definition))
+            }
+            assertNull(CoolantExchangeLogic.computeExchange(fluid, 1, Float.MAX_VALUE, Float.MAX_VALUE, definition))
+        }
+    }
+
     @Test
     fun heatsSupportedColdFluidWhenEnoughHeatIsStored() {
         val result = CoolantExchangeLogic.computeExchange(
