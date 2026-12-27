@@ -48,13 +48,19 @@ class HeatPipeGameTests {
         val simulated = storage.extractHeat(Float.MAX_VALUE, true)
         val extracted = storage.extractHeat(Float.MAX_VALUE, false)
         val minimumAfterExtraction = pipe.getHeat()
+        for (invalid in listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)) {
+            storage.setHeat(invalid)
+            helper.assertTrue(pipe.getHeat() == minimumAfterExtraction, "Invalid input must not refill a drained pipe")
+        }
+        storage.setHeat(HeatSyncConfig.absoluteZeroOffset().toFloat())
         storage.setHeat(Float.NaN)
+        val afterInvalid = pipe.getHeat()
 
         helper.succeedIf {
             helper.assertTrue(simulated == (HeatSyncConfig.pipeMaxHeat() - HeatSyncConfig.pipeMinHeat()).toFloat(), "Simulated extraction returned the wrong amount")
             helper.assertTrue(extracted == simulated, "Executed extraction did not match simulation")
             helper.assertTrue(minimumAfterExtraction == HeatSyncConfig.pipeMinHeat().toFloat(), "Extraction crossed the configured minimum")
-            helper.assertTrue(pipe.getHeat() == HeatSyncConfig.absoluteZeroOffset().toFloat(), "Non-finite heat was not reset to neutral")
+            helper.assertTrue(afterInvalid == HeatSyncConfig.absoluteZeroOffset().toFloat(), "Invalid input changed neutral heat")
         }
     }
 

@@ -196,9 +196,13 @@ class FoodThermalGameTests {
             helper.succeedIf {
                 helper.assertTrue(decay(pocket) == 0.3, "Offline pocket food must not age across sessions")
                 helper.assertTrue(decay(ender) == 0.4, "Offline ender-chest food must not age across sessions")
-                helper.assertTrue(decay(insideBag) == 0.5, "Offline food inside a carried bag must not age across sessions")
+                val stored = bags.handler.getStackInSlot(0)
+                helper.assertTrue(stored.`is`(Items.APPLE) && stored.count == 1 && decay(stored) == 0.5,
+                    "Offline food inside a carried bag must not age across sessions")
+                helper.assertTrue(decay(insideBag) == 0.5 && lastTime(insideBag) == logoutTime,
+                    "Rebasing must write back the detached result rather than mutate the handler's original stack")
                 helper.assertTrue(
-                    lastTime(insideBag) == loginTime,
+                    lastTime(stored) == loginTime,
                     "The carried-food walk must reach bag item handlers and rebase their timestamps",
                 )
             }
