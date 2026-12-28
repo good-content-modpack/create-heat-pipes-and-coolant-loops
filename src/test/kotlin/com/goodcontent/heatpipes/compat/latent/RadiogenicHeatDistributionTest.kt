@@ -72,6 +72,13 @@ class RadiogenicHeatDistributionTest {
         assertEquals(0f, later.storedHeat)
     }
 
+    @Test fun `thirds round down without manufacturing heat`() {
+        val targets = List(3) { Storage(1f) }
+        val remainder = RadiogenicHeatDistribution.distribute(1f, targets)
+        targets.forEach { assertEquals(Math.nextDown(1f / 3f), it.storedHeat) }
+        assertEquals(1.0, targets.sumOf { it.storedHeat.toDouble() } + remainder.toDouble())
+    }
+
     private class Storage(private val capacity: Float) : IHeatStorage {
         var storedHeat = 0f
         override fun getHeat(): Float = storedHeat

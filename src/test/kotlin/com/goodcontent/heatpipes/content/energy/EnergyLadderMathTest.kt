@@ -11,6 +11,21 @@ import kotlin.test.assertTrue
 import kotlin.test.fail
 
 class EnergyLadderMathTest {
+    @Test fun `ineligible requests never query a source or the grid`() {
+        val blocked = sequenceOf(IImpossibleMatterSource { _, _ -> fail("unexpected source query") })
+        for ((stored, cost, rate) in listOf(Triple(1, 0, 1L), Triple(1, 2, 1L), Triple(1, 1, 0L))) {
+            assertNull(EnergyLadderMath.firstUnbinding(blocked, stored, cost, rate) { fail("unexpected demand") })
+        }
+        assertNull(EnergyLadderMath.firstUnbinding(emptySequence(), 1, 1, 1L) { fail("no source") })
+    }
+
+    @Test fun `invalid grid demand and subnormal oversupply cannot authorize an unbinding`() {
+        for (demand in listOf(Double.NaN, Double.POSITIVE_INFINITY, 0.0, -1.0, Double.MIN_VALUE)) {
+            assertNull(EnergyLadderMath.exactUnbinding(1, 1, 1L,
+                { ImpossibleUnbindingResult(it, 2 * Double.MIN_VALUE, 0f) }, { demand }))
+        }
+    }
+
     @Test
     fun `FE limits containment but never contributes AE`() {
         val plan = EnergyLadderMath.planUnbinding(
