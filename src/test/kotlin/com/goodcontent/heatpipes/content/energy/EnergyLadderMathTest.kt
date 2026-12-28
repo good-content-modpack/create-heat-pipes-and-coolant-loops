@@ -1,10 +1,14 @@
 package com.goodcontent.heatpipes.content.energy
 
+import com.goodcontent.heatpipes.api.impossible.IImpossibleMatterSource
 import com.goodcontent.heatpipes.api.impossible.ImpossibleUnbindingResult
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+import kotlin.test.fail
 
 class EnergyLadderMathTest {
     @Test
@@ -23,6 +27,17 @@ class EnergyLadderMathTest {
         assertEquals(400, plan.containmentFe)
         assertEquals(200.0, plan.ae)
         assertEquals(10f, plan.heat)
+    }
+
+    @Test
+    fun `a single representable decimal demand boundary is allowed but genuine shortfall is not`() {
+        fun plan(demand: Double) = EnergyLadderMath.planUnbinding(4, 0.4, 20f, 800, 200, demand, 4)
+        assertEquals(3L, plan(0.3).units)
+        assertEquals(2L, plan(Math.nextDown(0.3)).units)
+        assertEquals(2L, plan(0.299).units)
+        val exact = EnergyLadderMath.exactUnbinding(600, 200, 3,
+            { units -> ImpossibleUnbindingResult(units, 0.1 * units, 0f) }, { minOf(0.3, it) })
+        assertEquals(3L, exact?.request)
     }
 
     @Test
@@ -60,6 +75,26 @@ class EnergyLadderMathTest {
         assertEquals(42.0, EnergyLadderMath.retainedAfterInjection(100.0, 42.0))
         for (invalid in listOf(Double.NaN, Double.POSITIVE_INFINITY, -1.0, 101.0))
             assertNull(EnergyLadderMath.retainedAfterInjection(100.0, invalid))
+    }
+
+    @Test
+    fun `empty and unusable first sources cannot stall a later stocked source`() {
+        val visited = mutableListOf<String>()
+        fun source(name: String, returned: (Long) -> ImpossibleUnbindingResult) = IImpossibleMatterSource { request, simulate ->
+            assertTrue(simulate, "source selection must not spend inventory")
+            visited += name
+            returned(request)
+        }
+        val empty = source("empty") { ImpossibleUnbindingResult(0, 0.0, 0f) }
+        val overDemand = source("over-demand") { ImpossibleUnbindingResult(it, 100.0, 1f) }
+        val stocked = source("stocked") { ImpossibleUnbindingResult(it, 10.0, 1f) }
+        val later = source("later") { fail("quoted a source after selecting the first usable one") }
+        val selected = assertNotNull(EnergyLadderMath.firstUnbinding(sequenceOf(empty, overDemand, stocked, later),
+            200, 200, 2) { minOf(20.0, it) })
+        assertEquals(listOf("empty", "over-demand", "stocked"), visited)
+        assertSame(stocked, selected.first)
+        assertEquals(1L, selected.second.request)
+        assertEquals(10.0, selected.second.quote.ae())
     }
 
     @Test

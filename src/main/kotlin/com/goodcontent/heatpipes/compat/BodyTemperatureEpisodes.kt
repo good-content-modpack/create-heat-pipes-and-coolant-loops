@@ -21,12 +21,12 @@ object BodyTemperatureEpisodes {
         if (event.phase != TickEvent.Phase.END || player.tickCount % 20 != 0) return
         val body = Temperature.get(player, Temperature.Trait.BODY)
         val persisted = player.persistentData.getCompound(Player.PERSISTED_NBT_TAG)
-        var token = persisted.getString(EPISODE_ROOT)
+        val token = persisted.getString(EPISODE_ROOT)
         val transition = transition(body, token) ?: return
         if (transition != BodyTemperatureEpisodeEvent.Stage.COMFORT_RESTORED) {
-            token = "${player.uuid}:temperature:${player.server.tickCount}"
-            persisted.putString(EPISODE_ROOT, token);player.persistentData.put(Player.PERSISTED_NBT_TAG, persisted)
-            MinecraftForge.EVENT_BUS.post(BodyTemperatureEpisodeEvent(player, token, transition))
+            val created = startEpisode(persisted)
+            player.persistentData.put(Player.PERSISTED_NBT_TAG, persisted)
+            MinecraftForge.EVENT_BUS.post(BodyTemperatureEpisodeEvent(player, created, transition))
         } else {
             MinecraftForge.EVENT_BUS.post(BodyTemperatureEpisodeEvent(
                 player, token, BodyTemperatureEpisodeEvent.Stage.COMFORT_RESTORED,
@@ -34,6 +34,9 @@ object BodyTemperatureEpisodes {
             persisted.remove(EPISODE_ROOT);player.persistentData.put(Player.PERSISTED_NBT_TAG, persisted)
         }
     }
+
+    internal fun startEpisode(persisted: net.minecraft.nbt.CompoundTag): String =
+        java.util.UUID.randomUUID().toString().also { persisted.putString(EPISODE_ROOT, it) }
 
     internal fun transition(body: Double, episodeId: String): BodyTemperatureEpisodeEvent.Stage? = when {
         kotlin.math.abs(body) >= STRESS && episodeId.isBlank() ->

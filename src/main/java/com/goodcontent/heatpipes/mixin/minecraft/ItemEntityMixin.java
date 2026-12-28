@@ -33,7 +33,10 @@ abstract class ItemEntityMixin {
             int limit,
             CallbackInfoReturnable<ItemStack> cir
     ) {
-        HEAT_SYNC_CAPTURE.set(new MergeCapture(destination.copy(), source.copy()));
+        HEAT_SYNC_CAPTURE.remove();
+        if (destination.getCount() < limit && FoodStackMergeService.needsThermalMerge(destination, source)) {
+            HEAT_SYNC_CAPTURE.set(new MergeCapture(destination.copy(), source.copy()));
+        }
     }
 
     @Inject(method = "merge(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemStack;I)Lnet/minecraft/world/item/ItemStack;", at = @At("RETURN"))

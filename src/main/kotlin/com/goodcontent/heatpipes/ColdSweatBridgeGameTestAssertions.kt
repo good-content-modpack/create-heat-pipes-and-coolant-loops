@@ -26,7 +26,11 @@ object ColdSweatBridgeGameTestAssertions {
             helper.assertTrue(blockTemp.hasBlock(HeatSyncRegistries.BOILER_HEATER.get()), "Boiler heater is missing from the radiator tag")
             helper.assertTrue(blockTemp.hasBlock(HeatSyncRegistries.CREATIVE_HEAT_SOURCE.get()), "Creative heat source is missing from the radiator tag")
             helper.assertTrue(blockTemp.hasBlock(HeatSyncRegistries.CREATIVE_COLD_SOURCE.get()), "Creative cold source is missing from the radiator tag")
-            helper.assertTrue(AmbientHeatSampling.samplePipeHeat(helper.level, absolutePos).isFinite(), "Ambient sampler returned a non-finite heat")
+            val canProbe = !net.minecraftforge.fml.ModList.get().isLoaded("weather2") ||
+                WeatherProbeFootprint.isLoaded(absolutePos, helper.level::hasChunk)
+            val ambient = AmbientHeatSampling.samplePipeHeat(helper.level, absolutePos)
+            helper.assertTrue(if (canProbe) ambient?.isFinite() == true else ambient == null,
+                "Ambient sampler did not distinguish an available sample from an unloaded Weather2 probe")
         }
     }
 }

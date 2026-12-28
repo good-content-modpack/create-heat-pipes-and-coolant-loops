@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import net.minecraft.nbt.CompoundTag
+import net.minecraft.world.SimpleContainer
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 
@@ -46,6 +47,34 @@ class FoodStackMergeServiceTest {
 
         assertEquals(0.35, merged.decay, 1.0e-9)
         assertEquals(100L, merged.lastTime)
+    }
+
+    @Test
+    fun `snapshot guard leaves ordinary stacks native and accepts a tracked food pair`() {
+        TestMinecraftBootstrap.bootstrap()
+        val apple = ItemStack(Items.APPLE, 3)
+        val stone = ItemStack(Items.COBBLESTONE, 3)
+        assertTrue(FoodStackMergeService.canMerge(stone, stone.copy()))
+        assertFalse(FoodStackMergeService.needsThermalMerge(stone, stone.copy()))
+        assertFalse(FoodStackMergeService.needsThermalMerge(apple, apple.copy()))
+        val aged = apple.copy().also { thermal(it, 0.8, 90) }
+        assertTrue(FoodStackMergeService.needsThermalMerge(apple, aged))
+        assertFalse(FoodStackMergeService.needsThermalMerge(aged, ItemStack.EMPTY))
+        val agedBefore = aged.copy()
+        FoodStackMergeService.mergeInto(apple, apple, aged, 1)
+        assertEquals(3, apple.count)
+        assertTrue(ItemStack.matches(agedBefore, aged))
+    }
+
+    @Test
+    fun `thermal tint preserves base provider color and legacy decay`() {
+        TestMinecraftBootstrap.bootstrap()
+        val apple = ItemStack(Items.APPLE)
+        val base = 0xCC44DD88.toInt()
+        assertEquals(base, FoodThermalService.tintBaseColor(apple, base))
+        apple.orCreateTag.put("heat_pipes_food", CompoundTag().also { it.putDouble("decay", 1.75) })
+        assertEquals(0x916D43, FoodThermalService.itemTint(apple))
+        assertEquals(0xCC265E23.toInt(), FoodThermalService.tintBaseColor(apple, base))
     }
 
     @Test
@@ -125,6 +154,73 @@ class FoodStackMergeServiceTest {
         FoodThermalService.settle(output, ambient, 1700)
         assertFalse(FoodThermalService.isFrozen(output))
         assertTrue(ItemStack.matches(before, source))
+    }
+
+    @Test
+    fun `thermal relaxation cannot override native rejection of tools or stack size one food`() {
+        TestMinecraftBootstrap.bootstrap()
+        val tool = ItemStack(Items.IRON_PICKAXE)
+        assertFalse(FoodStackMergeService.canMergeThermal(tool, tool.copy()))
+        val single = ItemStack(Items.MUSHROOM_STEW)
+        assertTrue(single.isEdible && !single.isStackable)
+        val aged = single.copy().also { thermal(it, decay = 0.2, lastTime = 100) }
+        assertFalse(FoodStackMergeService.canMergeThermal(single, aged))
+        val apple = ItemStack(Items.APPLE)
+        assertTrue(FoodStackMergeService.canMergeThermal(apple, apple.copy().also { thermal(it, 0.2, 100) }))
+    }
+
+    @Test
+    fun `partial replacement is folded before a listener can probe another inventory`() {
+        TestMinecraftBootstrap.bootstrap()
+        val parent = SimpleContainer(1)
+        val old = ItemStack(Items.APPLE, 63).also { thermal(it, 0.2, 100) }
+        val offered = ItemStack(Items.APPLE, 2).also { thermal(it, 0.8, 100) }
+        val remainder = offered.copyWithCount(1)
+        parent.setItem(0, old)
+        parent.addListener {
+            val nested = net.minecraftforge.items.wrapper.InvWrapper(SimpleContainer(1))
+            nested.insertItem(0, remainder, true)
+            assertEquals((0.2 * 63 + 0.8) / 64, it.getItem(0).orCreateTag.getCompound("heat_pipes_food").getDouble("decay"), 1.0e-9)
+        }
+        val replacement = offered.copyWithCount(64)
+        FoodStackMergeService.foldReplacement(parent, 0, replacement)
+        parent.setItem(0, replacement)
+        assertEquals(64, replacement.count)
+        assertTrue(ItemStack.matches(remainder, offered.copyWithCount(1)))
+    }
+
+    @Test
+    fun `partial merge accounts for both elapsed intervals before following settlement`() {
+        TestMinecraftBootstrap.bootstrap()
+        val ambient = FoodThermalService.Storage.AMBIENT
+        val cold = FoodThermalService.Storage.COLD
+        val old = ItemStack(Items.APPLE, 63).also { FoodThermalService.settle(it, ambient, 100) }
+        val newer = ItemStack(Items.APPLE, 2).also { FoodThermalService.settle(it, cold, 1300) }
+        val originalSource = newer.copy()
+        val output = old.copyWithCount(64)
+        FoodStackMergeService.mergeAt(output, old, newer, 1, 2500)
+        FoodThermalService.settle(output, ambient, 2600)
+        val expected = ((2400.0 * 63 + 1200.0 * 0.1) / 64 + 100) / 24000
+        assertEquals(expected, output.orCreateTag.getCompound("heat_pipes_food").getDouble("decay"), 1.0e-9)
+        assertTrue(ItemStack.matches(newer, originalSource))
+    }
+
+    @Test
+    fun `legacy and versionless decay survive merge without billing pre migration time`() {
+        TestMinecraftBootstrap.bootstrap()
+        for (version in listOf(null, 3, 4)) {
+            val old = ItemStack(Items.APPLE)
+            old.orCreateTag.put("heat_pipes_food", CompoundTag().also {
+                version?.let { version -> it.putInt("version", version) }
+                it.putDouble("decay", 0.2)
+                it.putLong("last_time", 1)
+                it.putDouble("preservation_rate", 0.1)
+            })
+            val output = old.copyWithCount(2)
+            FoodStackMergeService.mergeAt(output, old, ItemStack(Items.APPLE), 1, 1_000_000)
+            FoodThermalService.settle(output, FoodThermalService.Storage.AMBIENT, 1_002_400)
+            assertEquals(0.2, output.orCreateTag.getCompound("heat_pipes_food").getDouble("decay"), 1.0e-9)
+        }
     }
 
     private fun values(decay: Double, lastTime: Long) =

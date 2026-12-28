@@ -27,6 +27,7 @@ import net.minecraftforge.registries.ForgeRegistries
 object HeatSyncCommands {
     private val HOT_WATER_ID = ResourceLocation.fromNamespaceAndPath(HeatSyncMod.MOD_ID, "hot_water")
     private const val DEMO_NAME = HeatSyncMod.MOD_ID
+    private const val RETURN_DEPTH = 4
 
     fun register(dispatcher: CommandDispatcher<CommandSourceStack>) {
         dispatcher.register(
@@ -67,7 +68,7 @@ object HeatSyncCommands {
         val hotTopPipePos = coldTankPos.relative(right, 7)
         val hotTankPos = coldTankPos.relative(right, 8)
 
-        val bottomLeftPos = coldTankPos.relative(facing, 4)
+        val bottomLeftPos = coldTankPos.relative(facing, RETURN_DEPTH)
         val coldBottomPipePos = bottomLeftPos.relative(right)
         val coldBottomPumpPos = bottomLeftPos.relative(right, 2)
         val bottomMidPipePos = bottomLeftPos.relative(right, 3)
@@ -76,8 +77,8 @@ object HeatSyncCommands {
         val hotBottomPumpPos = bottomLeftPos.relative(right, 6)
         val hotBottomPipePos = bottomLeftPos.relative(right, 7)
 
-        val leftVertical = listOf(coldTankPos.relative(facing), coldTankPos.relative(facing, 2), coldTankPos.relative(facing, 3))
-        val rightVertical = listOf(hotTankPos.relative(facing), hotTankPos.relative(facing, 2), hotTankPos.relative(facing, 3))
+        val leftVertical = returnSidePipes(coldTankPos, facing)
+        val rightVertical = returnSidePipes(hotTankPos, facing)
 
         val topCogSide = facing.opposite
         val bottomCogSide = facing
@@ -120,15 +121,13 @@ object HeatSyncCommands {
         ))
 
         val hotWater = HeatSyncRegistries.hotFluid(HOT_WATER_ID)
-        val supplies = listOf(
-            net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.WATER_BUCKET, 2),
-            net.minecraft.world.item.ItemStack(HeatSyncRegistries.hotBucket(HOT_WATER_ID), 2),
-            net.minecraft.world.item.ItemStack(fluidPipe, 16),
-            net.minecraft.world.item.ItemStack(cogwheel, 4),
-        )
+        val supplies = List(2) { net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.WATER_BUCKET) } +
+            List(2) { net.minecraft.world.item.ItemStack(HeatSyncRegistries.hotBucket(HOT_WATER_ID)) } + listOf(
+                net.minecraft.world.item.ItemStack(fluidPipe, 16), net.minecraft.world.item.ItemStack(cogwheel, 4),
+            )
         val failure = placeInEmptyFootprint(level, blocks) {
-            seedFluidHandler(level, hotExchangerPos, FluidStack(Fluids.WATER, FluidType.BUCKET_VOLUME))
-            seedFluidHandler(level, coldExchangerPos, FluidStack(hotWater, FluidType.BUCKET_VOLUME))
+            seedFluidHandler(level, hotExchangerPos, FluidStack(Fluids.WATER, FluidType.BUCKET_VOLUME), player.uuid)
+            seedFluidHandler(level, coldExchangerPos, FluidStack(hotWater, FluidType.BUCKET_VOLUME), player.uuid)
             seedFluidHandler(level, coldTankPos, FluidStack(Fluids.WATER, FluidType.BUCKET_VOLUME * 4))
             seedFluidHandler(level, hotTankPos, FluidStack(hotWater, FluidType.BUCKET_VOLUME * 4))
         }
@@ -137,7 +136,7 @@ object HeatSyncCommands {
             return 0
         }
 
-        supplies.forEach { player.addItem(it) }
+        supplies.forEach { net.minecraftforge.items.ItemHandlerHelper.giveItemToPlayer(player, it) }
 
         source.sendSuccess(
             {
@@ -151,11 +150,16 @@ object HeatSyncCommands {
         return Command.SINGLE_SUCCESS
     }
 
-    private fun seedFluidHandler(level: ServerLevel, pos: BlockPos, stack: FluidStack) {
+    internal fun returnSidePipes(tank: BlockPos, facing: Direction): List<BlockPos> =
+        (1..RETURN_DEPTH).map { tank.relative(facing, it) }
+
+    private fun seedFluidHandler(level: ServerLevel, pos: BlockPos, stack: FluidStack, operator: java.util.UUID? = null) {
         val blockEntity = level.getBlockEntity(pos)
             ?: error("Block entity missing at $pos")
-        if (blockEntity is CoolantExchangerBlockEntity) {
+        if (operator != null) {
+            check(blockEntity is CoolantExchangerBlockEntity) { "Demo exchanger missing at $pos" }
             blockEntity.setHeat(0f)
+            blockEntity.configuredBy(operator)
         }
         val handler = blockEntity.getCapability(ForgeCapabilities.FLUID_HANDLER)
             .resolve()
@@ -178,7 +182,17 @@ object HeatSyncCommands {
                 val before = level.getBlockState(pos)
                 check(before.isAir && level.getBlockEntity(pos) == null) { "Demo position changed: ${pos.toShortString()}" }
                 written += Triple(pos, before, state)
-                check(level.setBlockAndUpdate(pos, state)) { "Write rejected at ${pos.toShortString()}" }
+                check(level.setBlockAndUpdate(pos, state)) { "Write rejected for ${state.block} at ${pos.toShortString()}" }
+            }
+            // Neighbor updates may have replaced or reoriented an earlier write.
+            // Connectivity properties of pipes legitimately change as the rig is built.
+            for ((pos, state) in plan) {
+                check(level.hasChunkAt(pos) && demoComponentMatches(state, level.getBlockState(pos))) {
+                    "Component ${state.block} did not remain in its planned position/orientation at ${pos.toShortString()}"
+                }
+                check(!state.hasBlockEntity() || level.getBlockEntity(pos) != null) {
+                    "Component ${state.block} is missing its block entity at ${pos.toShortString()}"
+                }
             }
             seed()
             return null
@@ -200,6 +214,13 @@ object HeatSyncCommands {
             return "Could not place demo: ${failure.message}.$detail"
         }
     }
+
+    internal fun demoComponentMatches(planned: BlockState, installed: BlockState): Boolean =
+        installed.`is`(planned.block) &&
+            (!planned.hasProperty(BlockStateProperties.FACING) ||
+                installed.getValue(BlockStateProperties.FACING) == planned.getValue(BlockStateProperties.FACING)) &&
+            (!planned.hasProperty(BlockStateProperties.AXIS) ||
+                installed.getValue(BlockStateProperties.AXIS) == planned.getValue(BlockStateProperties.AXIS))
 
     private fun BlockState.withFacing(facing: Direction) = setValue(BlockStateProperties.FACING, facing)
 

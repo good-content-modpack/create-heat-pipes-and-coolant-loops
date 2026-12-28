@@ -76,6 +76,10 @@ class FoodAgePolicyTest {
         assertEquals(1.0, oneUpdate, 1.0e-12)
         assertEquals(oneUpdate, manyUpdates, 1.0e-12)
         assertEquals(FoodThermalService.Stage.STALE, FoodAgePolicy.stage(oneUpdate))
+        assertEquals(FoodThermalService.Stage.STALE, FoodAgePolicy.stage(manyUpdates))
+        val warmed = FoodAgePolicy.advanceDecay(manyUpdates, 12_000, 1.0, ordinary.days)
+        assertEquals(1.5, warmed, 1.0e-12)
+        assertEquals(FoodThermalService.Stage.SPOILED, FoodAgePolicy.stage(warmed))
     }
 
     @Test

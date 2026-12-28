@@ -2,8 +2,6 @@ package com.goodcontent.heatpipes.content.energy
 
 import com.goodcontent.heatpipes.HeatSyncAe2Registries
 import net.minecraft.core.BlockPos
-import net.minecraft.world.entity.player.Player
-import net.minecraft.world.item.ItemStack
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.BaseEntityBlock
 import net.minecraft.world.level.block.RenderShape
@@ -19,23 +17,10 @@ class ImpossibleMatterTransducerBlock : BaseEntityBlock(
         .mapColor(MapColor.COLOR_PURPLE)
         .strength(8.0f, 1_200.0f)
         .sound(SoundType.NETHERITE_BLOCK)
-        .requiresCorrectToolForDrops()
-        .noLootTable(),
+        .requiresCorrectToolForDrops(),
 ) {
     override fun getRenderShape(state: BlockState): RenderShape = RenderShape.MODEL
     override fun newBlockEntity(pos: BlockPos, state: BlockState): BlockEntity = ImpossibleMatterTransducerBlockEntity(pos, state)
-
-    override fun playerDestroy(
-        level: Level,
-        player: Player,
-        pos: BlockPos,
-        state: BlockState,
-        blockEntity: BlockEntity?,
-        tool: ItemStack,
-    ) {
-        super.playerDestroy(level, player, pos, state, blockEntity, tool)
-        popResource(level, pos, ItemStack(HeatSyncAe2Registries.IMPOSSIBLE_TRANSDUCER_ITEM.get()))
-    }
 
     override fun <T : BlockEntity> getTicker(
         level: Level,

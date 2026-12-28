@@ -49,18 +49,29 @@ public final class CookingAgeApi {
         private int nodes;
         private final List<ItemStack> leaves = new ArrayList<>();
         Walk(int roots) { nodes = roots; }
-        ItemStack copy(ItemStack source, Consumer<ItemStack> leaf, int depth) {
+        private void enter(ItemStack source, int depth) {
             if (source.isEmpty()) throw new IllegalArgumentException("Empty paid age input");
             if (depth > MAX_DEPTH || ++nodes > MAX_NODES) throw new IllegalArgumentException("Cooking age carrier traversal bound exceeded");
             if (!active.add(source)) throw new IllegalArgumentException("Cyclic cooking age carrier");
+        }
+        private List<ItemStack> copyChildren(ItemStack source, Carrier adapter, Consumer<ItemStack> leaf, int depth) {
+            List<ItemStack> children = new ArrayList<>();
+            for (ItemStack child : Objects.requireNonNull(adapter.read(source)))
+                children.add(copy(Objects.requireNonNull(child), leaf, depth + 1));
+            return List.copyOf(children);
+        }
+        List<ItemStack> stageRootChildren(ItemStack source, Carrier adapter, Consumer<ItemStack> leaf) {
+            enter(source, 0);
+            try { return copyChildren(source, adapter, leaf, 0); }
+            finally { active.remove(source); }
+        }
+        ItemStack copy(ItemStack source, Consumer<ItemStack> leaf, int depth) {
+            enter(source, depth);
             try {
                 Carrier adapter = carrier(source);
                 ItemStack result = source.copy();
                 if (adapter != null) {
-                    List<ItemStack> children = new ArrayList<>();
-                    for (ItemStack child : Objects.requireNonNull(adapter.read(source)))
-                        children.add(copy(Objects.requireNonNull(child), leaf, depth + 1));
-                    adapter.write(result, List.copyOf(children));
+                    adapter.write(result, copyChildren(source, adapter, leaf, depth));
                 } else if (source.isEdible()) {
                     leaf.accept(result);
                     leaves.add(result);
@@ -81,8 +92,7 @@ public final class CookingAgeApi {
     private static boolean updateCarrier(ItemStack stack, Consumer<ItemStack> operation) {
         Carrier adapter = carrier(stack);
         if (adapter == null) return false;
-        ItemStack changed = new Walk(0).copy(stack, operation, 0);
-        adapter.write(stack, List.copyOf(adapter.read(changed)));
+        adapter.write(stack, new Walk(0).stageRootChildren(stack, adapter, operation));
         return true;
     }
     /** Settle every paid input under actual storage. Edible outputs receive the oldest
@@ -90,6 +100,9 @@ public final class CookingAgeApi {
      * receive the settled paid input copies. No inputs are consumed or mutated here. */
     public static ItemStack transfer(List<Input> inputs, ItemStack output, long gameTime) {
         Objects.requireNonNull(inputs); Objects.requireNonNull(output);
+        for (Input input : inputs) {
+            if (input.stack() == output) throw new IllegalArgumentException("Paid age input is also the output");
+        }
         Carrier adapter = carrier(output);
         int inputDepth = adapter == null ? 0 : 1; // The published carrier is itself a tree node.
         Walk walk = new Walk(inputDepth);

@@ -21,7 +21,8 @@ def verifyNativeDiagnostics = { String text ->
     def failures = []
     def severity = null
     text.eachLine { line ->
-        def header = (line =~ /(?:\/|\[)(TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\]/)
+        // Only a new Forge latest/debug record may reset the inherited continuation severity.
+        def header = (line =~ /^\[(?:\d{2}[A-Za-z]{3}\d{4} )?\d{2}:\d{2}:\d{2}(?:\.\d{3})?\] \[[^\]\r\n]+\/(TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\] /)
         if (header.find()) severity = header.group(1)
         if (severity in ['ERROR', 'FATAL']) failures.add(line)
         if (severity == 'WARN' && (line =~ /(?i)OutOfMemoryError|fatal error has been detected|crash report|ReportedException:|AssertionError|ThreadingDetector:|Exception in server tick loop|Failed to complete lifecycle event|Errors in currently selected datapacks|(?:failed to|error (?:while|when)) (?:load|register|parse|execute|save|read|write|start|join)|Registry Object not present:|(?:registry|registries|script|mixin)[^\r\n]*(?:failed|failure|corrupt)|(?:corrupt(?:ed|ion)?)[^\r\n]*(?:chunk|world|save|data)|(?:chunk|world|save|data)[^\r\n]*corrupt(?:ed|ion)?|(?:required tests?|game ?tests?|test batch|\btest\b)[^\r\n]*(?:failed|timed out)|(?:failed|timed out)[^\r\n]*\b(?:required )?(?:game ?tests?|tests?)\b|^\s*(?:Caused by: |Suppressed: |Exception in thread "[^"]+" )?(?:[a-zA-Z_$][\w$]*\.)*(?:\w*Exception|\w*Error):/).find())
@@ -30,12 +31,15 @@ def verifyNativeDiagnostics = { String text ->
     if (failures) throw new GradleException('Actual native failure requires diagnosis: ' + failures.join('\n'))
 }
 def verifyNativeCompletion = { String text, int expected ->
-    if (!text.contains('Started game test server') || !text.contains('Game test server shutting down'))
-        throw new GradleException('Missing actual native startup/shutdown proof')
-    def completed = (text =~ /(?m)^.*?=+ (\d+) GAME TESTS COMPLETE =+.*$/).collect { it[1].toInteger() }
-    def passed = (text =~ /(?m)^.*?All (\d+) required tests passed.*$/).collect { it[1].toInteger() }
-    if (completed != [expected] || passed != [expected])
-        throw new GradleException("Incomplete native population: expected=${expected}, complete=${completed}, passed=${passed}")
+    def markers = text.readLines().collect { line ->
+        def header = (line =~ /^\[(?:\d{2}[A-Za-z]{3}\d{4} )?\d{2}:\d{2}:\d{2}(?:\.\d{3})?\] \[Server thread\/INFO\] \[(?:minecraft\/GameTestServer|net\.minecraft\.gametest\.framework\.GameTestServer\/)\]: (.*)$/)
+        header.matches() ? header.group(1) : ''
+    }.findAll { message -> message in ['Started game test server', 'Game test server shutting down'] ||
+        message ==~ /^=+ \d+ GAME TESTS COMPLETE =+$/ || message ==~ /^All \d+ required tests passed :\)$/ }
+    if (markers.size() != 4 || markers[0] != 'Started game test server' ||
+            !(markers[1] ==~ /^=+ ${expected} GAME TESTS COMPLETE =+$/) ||
+            markers[2] != "All ${expected} required tests passed :)" || markers[3] != 'Game test server shutting down')
+        throw new GradleException("Expected one ordered native run with ${expected} tests, found ${markers}")
 }
 tasks.matching { it.name == 'runGameTestServer' }.configureEach {
     doFirst {
@@ -83,21 +87,27 @@ tasks.register('verifyNativeGameTestFixtureGuard') {
         properties.text = existing
         prepareNativeProperties(properties)
         if (properties.text != existing) throw new GradleException('Preparation overwrote existing settings')
-        verifyNativeDiagnostics('[00:00:00] [main/WARN] [ForgeConfigSpec/CORE]: Correcting missing defaults\n[00:00:00] [main/INFO] [fixture/]: Native fixture ready')
+        verifyNativeDiagnostics('[00:00:00] [main/WARN] [ForgeConfigSpec/CORE]: Correcting missing defaults\n[00:00:00] [main/INFO] [fixture/]: Native fixture ready [ERROR] (quoted token)')
         ['[00:00:00] [main/ERROR] [fixture/]: failure',
          '[21Oct2026 00:00:00.000] [main/FATAL] [fixture/]: failure',
          '[00:00:00] [main/WARN] [fixture/]: Failed to read native config',
          '[21Oct2026 00:00:00.000] [Server thread/WARN] [fixture/]: Required tests failed',
          '[00:00:00] [Server thread/WARN] [fixture/]: Test module.example failed!',
          '[00:00:00] [Server thread/WARN] [fixture/]: Failed required test module.example',
-         '[00:00:00] [main/WARN] [fixture/]: Native operation incomplete\njava.lang.IllegalStateException: native failure'].each { invalid ->
+         '[00:00:00] [main/WARN] [fixture/]: Native operation incomplete\njava.lang.IllegalStateException: native failure',
+         '[00:00:00] [main/WARN] [fixture/]: Native operation incomplete\nquoted [worker/INFO]\njava.lang.IllegalStateException: native failure'].each { invalid ->
             boolean rejected = false
             try { verifyNativeDiagnostics(invalid) } catch (GradleException expected) { rejected = true }
             if (!rejected) throw new GradleException('Diagnostic guard accepted synthetic failure')
         }
-        def success = 'Started game test server\n========= 3 GAME TESTS COMPLETE =========\nAll 3 required tests passed :)\nGame test server shutting down\n'
+        def line = { message -> '[00:00:00] [Server thread/INFO] [minecraft/GameTestServer]: ' + message + '\n' }
+        def start = line('Started game test server'), stop = line('Game test server shutting down')
+        def summary = line('========= 3 GAME TESTS COMPLETE =========') + line('All 3 required tests passed :)')
+        def success = start + summary + stop
         verifyNativeCompletion(success, 3)
-        [[success, 2], ['', 3], [success + success, 3],
+        verifyNativeCompletion(success.replace('[00:00:00]', '[21Oct2026 00:00:00.000]')
+            .replace('minecraft/GameTestServer', 'net.minecraft.gametest.framework.GameTestServer/'), 3)
+        [[success, 2], ['', 3], [success + success, 3], [success + start, 3], [start + stop + summary, 3],
          [success.replace('All 3 required tests passed :)', 'Some required tests failed'), 3]].each { invalid ->
             boolean rejected = false
             try { verifyNativeCompletion(invalid[0], invalid[1]) } catch (GradleException expected) { rejected = true }

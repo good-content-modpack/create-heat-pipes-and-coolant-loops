@@ -59,7 +59,11 @@ object FoodThermalService {
     internal const val COLD_K = 278.15
 
     private val inventoryFingerprints = Collections.synchronizedMap(WeakHashMap<BlockEntity, Int>())
-    private val reconciling = ThreadLocal.withInitial { false }
+    private val inventoryBatch = ThreadLocal<InventoryChangeBatch<BlockEntity>>()
+    private val nextInventoryPass = java.util.IdentityHashMap<ServerLevel, InventoryChangeBatch<BlockEntity>>()
+    // Poll only loaded food inventories next to a possible thermal device. Passive block
+    // transitions use the committed block-change hook and do not require polling.
+    private val thermalInventories = java.util.IdentityHashMap<ServerLevel, MutableMap<BlockEntity, Storage>>()
 
     enum class Stage { FRESH, STALE, SPOILED, ROTTEN, CONVERTED }
 
@@ -148,12 +152,31 @@ object FoodThermalService {
     private fun readTime(tag: CompoundTag): Long? =
         if (tag.contains(LAST_TIME, Tag.TAG_LONG.toInt())) tag.getLong(LAST_TIME).takeIf { it >= 0L } else null
 
+    internal fun currentMergeClock(stack: ItemStack): Long = thermalTag(stack)?.takeIf(::isCurrent)?.let(::readTime) ?: 0L
+
+    /** Same record/migration rules as state(): legacy decay survives, its clock and rate do not. */
+    internal fun mergeSnapshot(stack: ItemStack, gameTime: Long): FoodStackMergeService.ThermalValues {
+        val saved = thermalTag(stack)
+        val profile = profile(stack)
+        val current = saved?.takeIf(::isCurrent)
+        val priorRate = current?.let(::readRate)
+        val priorTime = current?.let(::readTime)?.takeIf { it <= gameTime }
+        val elapsed = if (priorRate != null && priorTime != null) FoodThawClock.elapsed(gameTime, priorTime) else 0L
+        val decay = readDecay(saved)
+        val rate = priorRate ?: preservationRate(profile, Storage.AMBIENT)
+        val aged = profile.days?.let { FoodAgePolicy.advanceDecay(decay, elapsed, rate, it) } ?: decay
+        val remaining = if (profile.days != null && current != null) {
+            if (priorRate == 0.0) THAW_TICKS
+            else FoodThawClock.advance(FoodThawClock.remaining(current, readTime(current) ?: -1L), elapsed)
+        } else null
+        return FoodStackMergeService.ThermalValues(aged, gameTime, rate, saved != null, remaining)
+    }
+
     fun stage(stack: ItemStack): Stage = FoodAgePolicy.stage(readDecay(thermalTag(stack)))
 
     fun isFrozen(stack: ItemStack): Boolean {
-        if (profile(stack).days == null) return false
-        val tag = thermalTag(stack)?.takeIf(::isCurrent) ?: return false
-        return isFrozenTag(tag)
+        val tag = thermalTag(stack) ?: return false
+        return isCurrent(tag) && isFrozenTag(tag) && profile(stack).days != null
     }
 
     private fun isFrozenTag(tag: CompoundTag): Boolean =
@@ -161,14 +184,23 @@ object FoodThermalService {
 
     /** Item-model tint: frozen food is visibly ice-blue; spoilage deepens from faded brown to near-black. */
     fun itemTint(stack: ItemStack): Int {
+        val tag = thermalTag(stack) ?: return 0xFFFFFF
         if (!stack.isEdible) return 0xFFFFFF
-        if (isFrozen(stack)) return 0x9DDCFF
-        return when (stage(stack)) {
+        if (isCurrent(tag) && isFrozenTag(tag) && profile(stack).days != null) return 0x9DDCFF
+        return when (FoodAgePolicy.stage(readDecay(tag))) {
             Stage.FRESH -> 0xFFFFFF
             Stage.STALE -> 0xD9C9AA
             Stage.SPOILED -> 0x916D43
             Stage.ROTTEN, Stage.CONVERTED -> 0x392416
         }
+    }
+
+    @JvmStatic
+    fun tintBaseColor(stack: ItemStack, base: Int): Int {
+        val tint = itemTint(stack)
+        if (tint == 0xFFFFFF) return base
+        fun channel(shift: Int) = (((base ushr shift) and 255) * ((tint ushr shift) and 255) / 255) shl shift
+        return (base and 0xFF000000.toInt()) or channel(16) or channel(8) or channel(0)
     }
 
     /** Settles the persisted age in place without converting the item. */
@@ -285,10 +317,16 @@ object FoodThermalService {
 
     /** Updates a real block inventory from its storage category: adjacent heat devices and ice decide it. */
     fun tickContainer(level: Level, pos: BlockPos, container: Container, gameTime: Long) {
-        val storage = containerStorage(level, pos)
+        tickContainer(container, containerStorage(level, pos), gameTime)
+    }
+
+    private fun tickContainer(container: Container, storage: Storage, gameTime: Long) {
         for (slot in 0 until container.containerSize) {
             val stack = container.getItem(slot)
-            if (isTrackedFood(stack)) container.setItem(slot, tick(stack, storage, gameTime))
+            if (!isTrackedFood(stack)) continue
+            val previous = stack.tag?.copy()
+            val result = tick(stack, storage, gameTime)
+            if (result !== stack || result.tag != previous) container.setItem(slot, result)
         }
     }
 
@@ -320,12 +358,36 @@ object FoodThermalService {
     }
 
     private fun hasPassiveColdNeighbor(level: Level, pos: BlockPos): Boolean =
-        loadedAdjacentPositions(pos, level::isLoaded).any { (_, sourcePos) ->
-            when (level.getBlockState(sourcePos).block) {
-                Blocks.SNOW_BLOCK, Blocks.ICE, Blocks.PACKED_ICE, Blocks.BLUE_ICE -> true
-                else -> false
-            }
+        loadedAdjacentPositions(pos, level::isLoaded).any { (_, sourcePos) -> passiveCold(level.getBlockState(sourcePos)) }
+
+    private fun passiveCold(state: net.minecraft.world.level.block.state.BlockState): Boolean = when (state.block) {
+        Blocks.SNOW_BLOCK, Blocks.ICE, Blocks.PACKED_ICE, Blocks.BLUE_ICE -> true
+        else -> false
+    }
+
+    @JvmStatic
+    fun onStorageNeighborChanged(level: ServerLevel, pos: BlockPos, before: net.minecraft.world.level.block.state.BlockState,
+                                 after: net.minecraft.world.level.block.state.BlockState) {
+        if (!level.server.isSameThread || before.block === after.block) return
+        if (!before.hasBlockEntity() && !after.hasBlockEntity() && passiveCold(before) == passiveCold(after)) return
+        for ((_, adjacent) in loadedAdjacentPositions(pos, level::isLoaded)) {
+            val owner = level.getBlockEntity(adjacent) ?: continue
+            if (!owner.isRemoved && isActivated(owner)) reconcileBlockInventory(owner, force = true)
         }
+    }
+
+    @SubscribeEvent
+    fun onFoodInventoryChunkLoad(event: net.minecraftforge.event.level.ChunkEvent.Load) {
+        val level = event.level as? ServerLevel ?: return
+        val chunk = event.chunk as? net.minecraft.world.level.chunk.LevelChunk ?: return
+        val server = level.server
+        server.tell(net.minecraft.server.TickTask(server.tickCount) {
+            if (level.chunkSource.getChunkNow(chunk.pos.x, chunk.pos.z) !== chunk) return@TickTask
+            for (owner in chunk.blockEntities.values.toList()) {
+                if (!owner.isRemoved && isActivated(owner)) reconcileBlockInventory(owner, force = true)
+            }
+        })
+    }
 
     /** Neighbor enumeration is loaded-only so thermal inventory ticks can never request chunk generation. */
     internal fun loadedAdjacentPositions(
@@ -415,16 +477,29 @@ object FoodThermalService {
 
     @JvmStatic
     fun onBlockEntityChanged(blockEntity: BlockEntity) {
-        if (blockEntity.level?.isClientSide != false || blockEntity.isRemoved || reconciling.get()) return
-        // Machine containers may create food without a player opening them. Reading the slots
-        // of a RandomizableContainerBlockEntity, even one marked ACTIVE, would unpack its loot.
-        val unopenedLoot = hasUnopenedLoot(blockEntity)
-        if (unopenedLoot) return
-        if (!blockEntity.persistentData.getBoolean(ACTIVE)) {
-            if (!ContainerFoodAdmissionPolicy.shouldActivate(inventoryFingerprint(blockEntity) != 0, unopenedLoot)) return
-            activateInventory(blockEntity, reconcileNow = false)
-        }
+        if (blockEntity.level !is ServerLevel || blockEntity.isRemoved || !isInventory(blockEntity)) return
         reconcileBlockInventory(blockEntity, force = false)
+    }
+
+    @SubscribeEvent
+    fun onInventoryTick(event: TickEvent.LevelTickEvent) {
+        if (event.phase != TickEvent.Phase.END) return
+        val level = event.level as? ServerLevel ?: return
+        nextInventoryPass.remove(level)?.let(::drainInventoryBatch)
+        val watch = thermalInventories[level] ?: return
+        val changed = InventoryChangeBatch<BlockEntity>()
+        for ((owner, previous) in watch.map { it.key to it.value }) {
+            if (owner.isRemoved || owner.level !== level || !level.isLoaded(owner.blockPos)) watch.remove(owner)
+            else if (containerStorage(level, owner.blockPos) != previous) changed.offer(owner, true)
+        }
+        drainInventoryBatch(changed)
+    }
+
+    @SubscribeEvent
+    fun onInventoryLevelUnload(event: net.minecraftforge.event.level.LevelEvent.Unload) {
+        val level = event.level as? ServerLevel ?: return
+        nextInventoryPass.remove(level)
+        thermalInventories.remove(level)
     }
 
     fun activateInventory(blockEntity: BlockEntity, reconcileNow: Boolean) {
@@ -432,7 +507,8 @@ object FoodThermalService {
         val data = blockEntity.persistentData
         if (!data.getBoolean(ACTIVE)) {
             data.putBoolean(ACTIVE, true)
-            blockEntity.setChanged()
+            // Persist the marker without reentering the global inventory notification hook.
+            blockEntity.level?.blockEntityChanged(blockEntity.blockPos)
         }
         if (reconcileNow) reconcileBlockInventory(blockEntity, force = true)
     }
@@ -440,31 +516,56 @@ object FoodThermalService {
     fun isActivated(blockEntity: BlockEntity): Boolean = blockEntity.persistentData.getBoolean(ACTIVE)
 
     private fun reconcileBlockInventory(blockEntity: BlockEntity, force: Boolean) {
-        val level = blockEntity.level ?: return
-        if (level.isClientSide || blockEntity.isRemoved || reconciling.get() || hasUnopenedLoot(blockEntity)) return
-        val before = inventoryFingerprint(blockEntity)
-        if (!force && inventoryFingerprints[blockEntity] == before) return
-        if (before == 0) {
-            inventoryFingerprints[blockEntity] = before
-            return
-        }
-        reconciling.set(true)
+        val level = blockEntity.level as? ServerLevel ?: return
+        if (blockEntity.isRemoved || !level.server.isSameThread) return
+        val batch = inventoryBatch.get()
+        if (batch != null) batch.offer(blockEntity, force)
+        else drainInventoryBatch(InventoryChangeBatch<BlockEntity>().also { it.offer(blockEntity, force) })
+    }
+
+    private fun drainInventoryBatch(batch: InventoryChangeBatch<BlockEntity>) {
+        inventoryBatch.set(batch)
         try {
-            tickBlockInventory(level, blockEntity, level.gameTime)
-            inventoryFingerprints[blockEntity] = inventoryFingerprint(blockEntity)
+            batch.drain(::reconcileOneInventory).forEach { (owner, force) ->
+                val level = owner.level as? ServerLevel ?: return@forEach
+                if (!owner.isRemoved) nextInventoryPass.getOrPut(level) { InventoryChangeBatch() }.offer(owner, force)
+            }
         } finally {
-            reconciling.set(false)
+            inventoryBatch.remove()
         }
     }
 
-    private fun tickBlockInventory(level: Level, blockEntity: BlockEntity, gameTime: Long) {
+    private fun reconcileOneInventory(blockEntity: BlockEntity, force: Boolean) {
+        val level = blockEntity.level as? ServerLevel ?: return
+        if (blockEntity.isRemoved || !level.hasChunkAt(blockEntity.blockPos)) return
+        val unopenedLoot = hasUnopenedLoot(blockEntity)
+        if (unopenedLoot) return
+        val before = inventoryFingerprint(blockEntity)
+        if (!force && inventoryFingerprints[blockEntity] == before) return
+        if (!ContainerFoodAdmissionPolicy.shouldActivate(before != 0, unopenedLoot)) {
+            thermalInventories[level]?.remove(blockEntity)
+            inventoryFingerprints[blockEntity] = 0
+            return
+        }
+        activateInventory(blockEntity, reconcileNow = false)
+        val storage = containerStorage(level, blockEntity.blockPos)
+        tickBlockInventory(blockEntity, storage, level.gameTime)
+        val fingerprint = inventoryFingerprint(blockEntity)
+        inventoryFingerprints[blockEntity] = fingerprint
+        if (fingerprint != 0 && loadedAdjacentPositions(blockEntity.blockPos, level::isLoaded).any { (_, pos) ->
+                level.getBlockState(pos).hasBlockEntity()
+            }) {
+            thermalInventories.getOrPut(level) { WeakHashMap() }[blockEntity] = storage
+        } else thermalInventories[level]?.remove(blockEntity)
+    }
+
+    private fun tickBlockInventory(blockEntity: BlockEntity, storage: Storage, gameTime: Long) {
         if (blockEntity is Container) {
-            tickContainer(level, blockEntity.blockPos, blockEntity, gameTime)
+            tickContainer(blockEntity, storage, gameTime)
             return
         }
         blockEntity.getCapability(ForgeCapabilities.ITEM_HANDLER).ifPresent { handler ->
             val writable = handler as? IItemHandlerModifiable ?: return@ifPresent
-            val storage = containerStorage(level, blockEntity.blockPos)
             for (slot in 0 until writable.slots) {
                 FoodInventorySlots.update(writable, slot, ::isTrackedFood) { tick(it, storage, gameTime) }
             }

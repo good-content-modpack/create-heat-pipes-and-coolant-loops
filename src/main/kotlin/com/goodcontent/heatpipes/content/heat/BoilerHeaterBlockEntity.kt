@@ -13,6 +13,7 @@ import net.minecraft.ChatFormatting
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.nbt.CompoundTag
+import net.minecraft.network.Connection
 import net.minecraft.network.chat.Component
 import net.minecraft.network.protocol.Packet
 import net.minecraft.network.protocol.game.ClientGamePacketListener
@@ -34,12 +35,15 @@ class BoilerHeaterBlockEntity(
     private var lastDeliveredStrength = 0
     private var active = false
     private var lastComparatorOutput = 0
+    private var clientCapacity: Float? = null
+    private val heatPublication = HeatPublication()
+    override fun defersHeatUpdate(): Boolean = true
     private var heatCapability: LazyOptional<IHeatStorage> = LazyOptional.of { this }
 
     override fun load(tag: CompoundTag) {
         super.load(tag)
         surface.load(tag)
-        heat = HeatStateMath.restore(tag.getFloat(HEAT_KEY), AMBIENT_HEAT, maxHeat())
+        heat = tag.restoreHeat(HEAT_KEY, AMBIENT_HEAT, maxHeat())
         lastDeliveredStrength = tag.getInt(STRENGTH_KEY).coerceIn(0, 3)
         active = tag.getBoolean(ACTIVE_KEY)
         lastComparatorOutput = BoilerHeaterLogic.comparatorOutput(heat, maxHeat())
@@ -53,8 +57,14 @@ class BoilerHeaterBlockEntity(
         tag.putBoolean(ACTIVE_KEY, active)
     }
 
-    override fun getUpdateTag(): CompoundTag = saveWithoutMetadata()
-    override fun handleUpdateTag(tag: CompoundTag) = load(tag)
+    override fun getUpdateTag(): CompoundTag = saveWithoutMetadata().also { it.putFloat(CAPACITY_KEY, maxHeat()) }
+    override fun handleUpdateTag(tag: CompoundTag) {
+        if (level?.isClientSide == true) clientCapacity = tag.clientHeatCapacity(CAPACITY_KEY)
+        load(tag)
+    }
+    override fun onDataPacket(net: Connection, pkt: ClientboundBlockEntityDataPacket) {
+        pkt.tag?.let(::handleUpdateTag)
+    }
     override fun getUpdatePacket(): Packet<ClientGamePacketListener> = ClientboundBlockEntityDataPacket.create(this)
 
     override fun <T : Any> getCapability(cap: Capability<T>, side: Direction?): LazyOptional<T> {
@@ -73,17 +83,19 @@ class BoilerHeaterBlockEntity(
     }
 
     override fun getHeat(): Float = heat
-    override fun maxHeat(): Float = surface.cappedCapacity(HeatSyncConfig.boilerHeater().capacity)
+    override fun maxHeat(): Float =
+        (if (level?.isClientSide == true) clientCapacity else null) ?: surface.cappedCapacity(HeatSyncConfig.boilerHeater().capacity)
     override fun getThermalResistance(): Float = surface.resistance()
     override fun applySurface(transfer: Double, envelope: Double, validatedSettings: CompoundTag) {
         surface.apply(transfer, envelope, validatedSettings)
         heat = heat.coerceAtMost(maxHeat())
-        setChanged()
+        changedHeat()
     }
-    override fun resetSurface() { surface.reset(); setChanged() }
+    override fun resetSurface() { surface.reset(); changedHeat() }
     override fun storedSurfaceTag(): CompoundTag = surface.storedTag()
     override fun transferRatio(): Float = surface.transferRatio()
     override fun envelopeRatio(): Float = surface.envelopeRatio()
+    override fun heatTransferInterval(): Long = TRANSFER_INTERVAL
     override fun canConnect(side: Direction?): Boolean = side != Direction.UP
 
     override fun addHeat(heat: Float) { HeatStateMath.delta(this.heat, heat, maxHeat())?.let(::setHeat) }
@@ -93,7 +105,12 @@ class BoilerHeaterBlockEntity(
         val clamped = heat.coerceIn(0f, maxHeat())
         if (this.heat == clamped) return
         this.heat = clamped
+        changedHeat()
+    }
+
+    private fun changedHeat() {
         setChanged()
+        heatPublication.changed()
         updateComparatorIfNeeded()
     }
 
@@ -114,7 +131,6 @@ class BoilerHeaterBlockEntity(
         boilerRequestsHeatOverride: Boolean? = null,
         sync: (BlockEntity) -> Unit = { HeatBlockEntity.trySync(it) },
     ) {
-        val previousHeat = heat
         val tank = level?.getBlockEntity(blockPos.above()) as? FluidTankBlockEntity
         val controller = tank?.controllerBE
         val boilerRequestsHeat = boilerRequestsHeatOverride ?: (controller?.boiler?.isActive == true)
@@ -129,11 +145,13 @@ class BoilerHeaterBlockEntity(
 
         if ((level?.gameTime ?: 0L) % TRANSFER_INTERVAL == 0L) HeatBlockEntity.transferAround(this, false)
         if (previousStrength != lastDeliveredStrength) tank?.updateBoilerTemperature()
+        // A saved block flag can disagree even when no delivery changed this tick.
+        updatePresentationState()
         if (previousStrength != lastDeliveredStrength || previousActive != active) {
-            updatePresentationState()
             setChanged()
+            heatPublication.changed()
         }
-        if (heat != previousHeat || previousStrength != lastDeliveredStrength || previousActive != active) sync(this)
+        heatPublication.flush { sync(this) }
     }
 
     private fun updatePresentationState() {
@@ -155,6 +173,7 @@ class BoilerHeaterBlockEntity(
         const val AMBIENT_HEAT = 100f
         private const val TRANSFER_INTERVAL = 4L
         private const val HEAT_KEY = "Heat"
+        private const val CAPACITY_KEY = "ServerHeatCapacity"
         private const val STRENGTH_KEY = "LastDeliveredStrength"
         private const val ACTIVE_KEY = "Active"
 

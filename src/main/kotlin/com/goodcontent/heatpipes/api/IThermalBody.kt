@@ -20,5 +20,11 @@ interface IThermalBody {
 
     fun setTemperatureKelvin(temperature: Double)
 
-    fun transferLimit(amount: Double, target: IThermalBody): Double = min(amount, min(availableHeatHU(), target.remainingHeatCapacityHU()))
+    fun transferLimit(amount: Double, target: IThermalBody): Double {
+        if (!amount.isFinite() || amount <= 0.0) return 0.0
+        val offered = availableHeatHU()
+        val room = target.remainingHeatCapacityHU()
+        if (!offered.isFinite() || offered <= 0.0 || !room.isFinite() || room <= 0.0) return 0.0
+        return min(amount, min(offered, room))
+    }
 }

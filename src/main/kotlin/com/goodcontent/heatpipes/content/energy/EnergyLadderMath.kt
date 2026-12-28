@@ -1,5 +1,6 @@
 package com.goodcontent.heatpipes.content.energy
 
+import com.goodcontent.heatpipes.api.impossible.IImpossibleMatterSource
 import com.goodcontent.heatpipes.api.impossible.ImpossibleUnbindingResult
 import kotlin.math.floor
 import kotlin.math.min
@@ -13,6 +14,17 @@ data class UnbindingPlan(
 
 object EnergyLadderMath {
     internal data class ExactUnbinding(val request: Long, val quote: ImpossibleUnbindingResult)
+
+    internal fun firstUnbinding(
+        sources: Sequence<IImpossibleMatterSource>, storedFe: Int, fePerUnit: Int, unitsPerTick: Long,
+        gridDemand: (Double) -> Double,
+    ): Pair<IImpossibleMatterSource, ExactUnbinding>? {
+        if (fePerUnit <= 0 || storedFe < fePerUnit || unitsPerTick <= 0) return null
+        return sources.firstNotNullOfOrNull { source ->
+            exactUnbinding(storedFe, fePerUnit, unitsPerTick, { source.unbind(it, true) }, gridDemand)
+                ?.let { source to it }
+        }
+    }
 
     /** Every candidate is quoted at the exact request used for a later commit. */
     internal fun exactUnbinding(
@@ -29,11 +41,15 @@ object EnergyLadderMath {
             if (quote.units() <= 0 || quote.units() > request || quote.ae() <= 0) return null
             val demand = gridDemand(quote.ae())
             if (!demand.isFinite() || demand <= 0) return null
-            if (demand >= quote.ae()) return ExactUnbinding(request, quote)
+            if (fitsDemand(quote.ae(), demand)) return ExactUnbinding(request, quote)
             request = quote.units() / 2 // Strictly less work even for a non-linear provider.
         }
         return null
     }
+
+    // Permit a single representable rounding step, never an absolute epsilon at small AE values.
+    private fun fitsDemand(offered: Double, demand: Double): Boolean =
+        offered.isFinite() && (offered <= demand || (demand >= java.lang.Double.MIN_NORMAL && offered == Math.nextUp(demand)))
 
     internal fun committedFe(units: Long, authorized: Long, fePerUnit: Int): Int {
         if (fePerUnit <= 0) return 0
@@ -68,9 +84,10 @@ object EnergyLadderMath {
             return UnbindingPlan(0, 0, 0.0, 0.0f)
         }
 
-        val byFe = storedFe.toLong() / fePerUnit.toLong()
-        val byDemand = floor(gridDemandAe / aePerUnit).toLong().coerceAtLeast(0)
-        val units = min(min(availableUnits, unitsPerTick), min(byFe, byDemand))
+        val maximum = minOf(availableUnits, unitsPerTick, storedFe.toLong() / fePerUnit)
+        var units = min(maximum, floor(gridDemandAe / aePerUnit).toLong().coerceAtLeast(0))
+        if (units < maximum && fitsDemand(aePerUnit * (units + 1), gridDemandAe)) units++
+        if (units > 0 && !fitsDemand(aePerUnit * units, gridDemandAe)) units--
         if (units <= 0) return UnbindingPlan(0, 0, 0.0, 0.0f)
 
         return UnbindingPlan(

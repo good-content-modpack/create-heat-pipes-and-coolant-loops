@@ -182,8 +182,9 @@ class FoodThermalGameTests {
             val insideBag = ItemStack(Items.APPLE)
             foodState(insideBag, decay = 0.5, lastTime = logoutTime)
             bags.handler.setStackInSlot(0, insideBag)
-            val bag = ItemStack(Items.CHEST)
-            bag.orCreateTag.putBoolean("carried_bag", true)
+            val bag = bags.createBag()
+            helper.assertTrue(bag.getCapability(ForgeCapabilities.ITEM_HANDLER).resolve().orElse(null) === bags.handler,
+                "Fixture-owned bag capability was not attached before transfer")
             player.inventory.items[1] = bag
 
             // Logout settles the final online interval and rebases; login rebases again.
@@ -193,10 +194,10 @@ class FoodThermalGameTests {
             FoodThermalService.rebaseCarriedFood(player, loginTime)
             FoodThermalService.settleCarriedFood(player, loginTime)
 
+            val stored = bags.handler.getStackInSlot(0)
             helper.succeedIf {
                 helper.assertTrue(decay(pocket) == 0.3, "Offline pocket food must not age across sessions")
                 helper.assertTrue(decay(ender) == 0.4, "Offline ender-chest food must not age across sessions")
-                val stored = bags.handler.getStackInSlot(0)
                 helper.assertTrue(stored.`is`(Items.APPLE) && stored.count == 1 && decay(stored) == 0.5,
                     "Offline food inside a carried bag must not age across sessions")
                 helper.assertTrue(decay(insideBag) == 0.5 && lastTime(insideBag) == logoutTime,
@@ -473,17 +474,22 @@ class FoodThermalGameTests {
     class CarriedBagCapability {
         val handler: ItemStackHandler = ItemStackHandler(2)
 
-        fun register() {
-            current = this
-            if (!listenerRegistered) {
-                listenerRegistered = true
-                MinecraftForge.EVENT_BUS.addGenericListener(ItemStack::class.java, ::attach)
+        private val identity = java.util.UUID.randomUUID().toString()
+        private val listener = java.util.function.Consumer<AttachCapabilitiesEvent<ItemStack>> { event ->
+            val stack = event.`object`
+            if (stack.`is`(Items.CHEST) && stack.tag?.getString("heat_pipes:fixture_bag") == identity) {
+                event.addCapability(ResourceLocation.fromNamespaceAndPath(HeatSyncMod.MOD_ID, "test_bag"), BagProvider(handler))
             }
         }
 
-        fun unregister() {
-            current = null
-        }
+        fun createBag(): ItemStack = ItemStack.of(CompoundTag().also { data ->
+            data.putString("id", "minecraft:chest")
+            data.putByte("Count", 1)
+            data.put("tag", CompoundTag().also { it.putString("heat_pipes:fixture_bag", identity) })
+        })
+
+        fun register() = MinecraftForge.EVENT_BUS.addGenericListener(ItemStack::class.java, listener)
+        fun unregister() = MinecraftForge.EVENT_BUS.unregister(listener)
 
         private class BagProvider(handler: ItemStackHandler) : ICapabilityProvider {
             private val bag = LazyOptional.of<IItemHandler> { handler }
@@ -491,17 +497,6 @@ class FoodThermalGameTests {
                 if (capability === ForgeCapabilities.ITEM_HANDLER) bag.cast() else LazyOptional.empty()
         }
 
-        companion object {
-            private var current: CarriedBagCapability? = null
-            private var listenerRegistered = false
-
-            /** Adopts the one fixture stack the offline test marks as a carried bag. */
-            private fun attach(event: AttachCapabilitiesEvent<ItemStack>) {
-                val fixture = current ?: return
-                if (event.`object`.tag?.getBoolean("carried_bag") != true) return
-                event.addCapability(ResourceLocation(HeatSyncMod.MOD_ID, "test_bag"), BagProvider(fixture.handler))
-            }
-        }
     }
 
     private fun foodState(

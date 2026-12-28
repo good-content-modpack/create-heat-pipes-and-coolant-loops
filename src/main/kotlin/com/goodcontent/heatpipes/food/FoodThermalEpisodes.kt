@@ -2,6 +2,7 @@ package com.goodcontent.heatpipes.food
 
 import com.goodcontent.heatpipes.api.event.FoodThermalEpisodeEvent
 import net.minecraft.nbt.CompoundTag
+import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.item.ItemStack
@@ -20,7 +21,10 @@ object FoodThermalEpisodes {
         val itemId = ForgeRegistries.ITEMS.getKey(stack.item) ?: return
         val persisted = player.persistentData.getCompound(Player.PERSISTED_NBT_TAG)
         val prior = persisted.getCompound(EPISODE_ROOT)
-        if (!shouldStartEpisode(prior.getString(TOKEN))) return
+        if (!shouldStartEpisode(prior.getString(TOKEN), prior.getString(ITEM)) { id ->
+                if (!ForgeRegistries.ITEMS.containsKey(id)) false
+                else ForgeRegistries.ITEMS.getValue(id)?.defaultInstance?.isEdible == true
+            }) return
         val token = "${player.uuid}:food:${player.server.tickCount}"
 
         persisted.put(EPISODE_ROOT, CompoundTag().also {
@@ -53,7 +57,11 @@ object FoodThermalEpisodes {
         stack.isEdible && !FoodThermalService.isFrozen(stack) && FoodThermalService.stage(stack) == FoodThermalService.Stage.FRESH
     internal fun sameOrdinaryItem(expectedId: String, stack: ItemStack): Boolean =
         ForgeRegistries.ITEMS.getKey(stack.item)?.toString() == expectedId
-    internal fun shouldStartEpisode(existingToken: String): Boolean = !validToken(existingToken)
+    internal fun shouldStartEpisode(existingToken: String, savedItem: String, isEdibleItem: (ResourceLocation) -> Boolean): Boolean {
+        if (!validToken(existingToken) || savedItem.isBlank()) return true
+        val id = ResourceLocation.tryParse(savedItem) ?: return true
+        return !isEdibleItem(id)
+    }
     private fun validToken(value: String): Boolean =
         value.isNotBlank() && value.length <= 128 && value.all { it.code in 0x21..0x7e }
 }

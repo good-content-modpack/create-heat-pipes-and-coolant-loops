@@ -45,6 +45,10 @@ class HeatPipeGameTests {
             .orElseThrow { IllegalStateException("Heat pipe capability was unavailable") }
 
         storage.setHeat(Float.MAX_VALUE)
+        val floor = HeatSyncConfig.pipeRange().floor
+        val ceiling = pipe.maxHeat()
+        val expectedDebit = ceiling - floor
+        val neutral = HeatSyncConfig.absoluteZeroOffset().toFloat().coerceIn(floor, ceiling)
         val simulated = storage.extractHeat(Float.MAX_VALUE, true)
         val extracted = storage.extractHeat(Float.MAX_VALUE, false)
         val minimumAfterExtraction = pipe.getHeat()
@@ -55,12 +59,17 @@ class HeatPipeGameTests {
         storage.setHeat(HeatSyncConfig.absoluteZeroOffset().toFloat())
         storage.setHeat(Float.NaN)
         val afterInvalid = pipe.getHeat()
+        pipe.load(CompoundTag().also { it.putString("Heat", "not a number") })
+        val afterWrongType = pipe.getHeat()
 
         helper.succeedIf {
-            helper.assertTrue(simulated == (HeatSyncConfig.pipeMaxHeat() - HeatSyncConfig.pipeMinHeat()).toFloat(), "Simulated extraction returned the wrong amount")
+            val debitTolerance = Math.ulp(expectedDebit)
+            helper.assertTrue(kotlin.math.abs(simulated - expectedDebit) <= debitTolerance, "Simulated extraction returned the wrong amount")
             helper.assertTrue(extracted == simulated, "Executed extraction did not match simulation")
-            helper.assertTrue(minimumAfterExtraction == HeatSyncConfig.pipeMinHeat().toFloat(), "Extraction crossed the configured minimum")
-            helper.assertTrue(afterInvalid == HeatSyncConfig.absoluteZeroOffset().toFloat(), "Invalid input changed neutral heat")
+            helper.assertTrue(minimumAfterExtraction >= floor && kotlin.math.abs(minimumAfterExtraction - floor) <= Math.ulp(floor),
+                "Extraction failed to reach the configured minimum")
+            helper.assertTrue(afterInvalid == neutral, "Invalid input changed clamped neutral heat")
+            helper.assertTrue(afterWrongType == neutral, "Wrong-type saved heat did not restore clamped neutral heat")
         }
     }
 
@@ -82,14 +91,16 @@ class HeatPipeGameTests {
         helper.setBlock(sourcePos, HeatSyncRegistries.CREATIVE_HEAT_SOURCE.get())
         val source = requireNotNull(helper.getBlockEntity(sourcePos) as? ConstantTemperatureBlockEntity)
         val pipe = placePipe(helper, pipePos)
-        source.setHeat(10_000f)
         pipe.setHeat(100f)
-
-        HeatBlockEntity.transferAround(source)
+        val pipeBefore = pipe.getHeat()
+        val sourceBefore = source.getHeat()
+        helper.assertTrue(sourceBefore == 10_000f, "Un-ticked creative source did not start at its registered setpoint")
+        val expected = minOf(80f, ((sourceBefore - pipeBefore) / 2).coerceAtLeast(0f), pipe.maxHeat() - pipeBefore)
+        listOf<HeatBlockEntity>(source, pipe).forEach(HeatBlockEntity::transferAround)
 
         helper.succeedIf {
-            helper.assertTrue(source.getHeat() == 9_920f, "Heat source did not lose the transferred heat")
-            helper.assertTrue(pipe.getHeat() == 180f, "Pipe did not receive the transferred heat")
+            helper.assertTrue(kotlin.math.abs(source.getHeat() - (sourceBefore - expected)) <= Math.ulp(sourceBefore), "Source debit disagreed with available pipe room")
+            helper.assertTrue(kotlin.math.abs(pipe.getHeat() - (pipeBefore + expected)) <= Math.ulp(sourceBefore), "Pipe credit disagreed with available room")
         }
     }
 

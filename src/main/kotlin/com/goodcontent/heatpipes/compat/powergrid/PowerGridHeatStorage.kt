@@ -1,19 +1,25 @@
 package com.goodcontent.heatpipes.compat.powergrid
 
 import com.goodcontent.heatpipes.HeatSyncConfig
+import com.goodcontent.heatpipes.api.HeatBlockEntity
 import com.goodcontent.heatpipes.api.IHeatStorage
+import com.goodcontent.heatpipes.api.SelfPublishingHeatStorage
 import com.simibubi.create.foundation.blockEntity.behaviour.BlockEntityBehaviour
 import net.minecraft.core.Direction
 import net.minecraft.world.level.block.entity.BlockEntity
 import org.patryk3211.powergrid.electricity.base.ThermalBehaviour
 import kotlin.math.min
 
-class PowerGridHeatStorage(private val blockEntity: BlockEntity) : IHeatStorage {
-    private fun thermal(): ThermalBehaviour? {
-        val level = blockEntity.level ?: return null
-        val pos = blockEntity.blockPos
-        if (blockEntity.isRemoved || !level.isLoaded(pos) || level.getBlockEntity(pos) !== blockEntity) return null
-        return BlockEntityBehaviour.get(blockEntity, ThermalBehaviour.TYPE)
+class PowerGridHeatStorage(private val blockEntity: BlockEntity) : IHeatStorage, SelfPublishingHeatStorage {
+    private fun thermal(): ThermalBehaviour? = findThermal(blockEntity)
+
+    companion object {
+        internal fun findThermal(blockEntity: BlockEntity): ThermalBehaviour? {
+            val level = blockEntity.level ?: return null
+            val pos = blockEntity.blockPos
+            if (blockEntity.isRemoved || !level.isLoaded(pos) || level.getBlockEntity(pos) !== blockEntity) return null
+            return BlockEntityBehaviour.get(blockEntity, ThermalBehaviour.TYPE)
+        }
     }
 
     private fun heatRange() = PowerGridHeatMappingMath.heatRange(HeatSyncConfig.pipeMinHeat(), HeatSyncConfig.powerGridMaxHeat())
@@ -86,6 +92,6 @@ class PowerGridHeatStorage(private val blockEntity: BlockEntity) : IHeatStorage 
 
     private fun changed() {
         blockEntity.setChanged()
-        blockEntity.level?.sendBlockUpdated(blockEntity.blockPos, blockEntity.blockState, blockEntity.blockState, 3)
+        HeatBlockEntity.trySync(blockEntity)
     }
 }

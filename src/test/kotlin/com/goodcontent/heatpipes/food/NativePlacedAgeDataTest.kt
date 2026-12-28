@@ -7,6 +7,7 @@ import net.minecraft.nbt.Tag
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.ChunkPos
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -41,6 +42,61 @@ class NativePlacedAgeDataTest {
         val loaded = NativePlacedAgeData.load(save)
         assertFalse(loaded.debit(first, cake, 2).isPresent)
         assertTrue(loaded.debit(second, cake, 3).orElseThrow().`is`(Items.CAKE))
+    }
+
+    @Test fun `retirement cannot erase a replacement row or interrupt a final paid bite`() {
+        TestMinecraftBootstrap.bootstrap()
+        val data = NativePlacedAgeData()
+        val cake = Blocks.CAKE.defaultBlockState()
+        val pos = BlockPos(0, 10, 0)
+        data.placed(pos, cake, 1, ItemStack(Items.CAKE))
+        val removedBeforeBiteEvent = data.retireExisting(pos)!!
+        assertTrue(data.debit(pos, cake, 1).isPresent)
+        data.placed(pos, cake, 3, ItemStack(Items.CAKE))
+        removedBeforeBiteEvent.run()
+        val removedForReal = data.retireExisting(pos)!!
+        data.setDirty(false)
+        removedForReal.run()
+        assertTrue(data.isDirty)
+        assertFalse(data.debit(pos, cake, 3).isPresent)
+    }
+
+    @Test fun `chunk reconciliation keeps only matching rows and never queries another chunk`() {
+        TestMinecraftBootstrap.bootstrap()
+        val data = NativePlacedAgeData()
+        val cake = Blocks.CAKE.defaultBlockState()
+        val valid = BlockPos(0, 10, 0)
+        val gone = BlockPos(1, 10, 0)
+        val otherChunk = BlockPos(20, 10, 0)
+        for (pos in listOf(valid, gone, otherChunk)) data.placed(pos, cake, 3, ItemStack(Items.CAKE))
+        data.setDirty(false)
+        data.reconcileChunk(ChunkPos(valid), { pos ->
+            check(pos == valid || pos == gone)
+            if (pos == valid) cake else Blocks.AIR.defaultBlockState()
+        }, { 3 })
+        assertTrue(data.isDirty)
+        assertFalse(data.debit(gone, cake, 3).isPresent)
+        assertTrue(data.debit(valid, cake, 3).isPresent)
+        assertTrue(data.debit(otherChunk, cake, 3).isPresent)
+    }
+
+    @Test fun `cold edible original ages in ambient after placement even across reload`() {
+        TestMinecraftBootstrap.bootstrap()
+        val data = NativePlacedAgeData()
+        val state = Blocks.SWEET_BERRY_BUSH.defaultBlockState()
+        val pos = BlockPos(0, 10, 0)
+        val original = ItemStack(state.block.asItem(), 3)
+        assertTrue(original.isEdible)
+        val cold = FoodThermalService.Storage.COLD
+        val ambient = FoodThermalService.Storage.AMBIENT
+        FoodThermalService.settle(original, cold, 100)
+        data.placedAt(pos, state, 2, original, 1100)
+        val loaded = NativePlacedAgeData.load(data.save(CompoundTag()))
+        val paid = loaded.debit(pos, state, 2).orElseThrow()
+        assertEquals(1, paid.count)
+        FoodThermalService.settle(paid, ambient, 2100)
+        assertTrue(kotlin.math.abs(paid.orCreateTag.getCompound("heat_pipes_food").getDouble("decay") - 1100.0 / 24000) < 1e-9)
+        assertEquals(100L, original.orCreateTag.getCompound("heat_pipes_food").getLong("last_time"))
     }
 
     @Test fun `missing block on one row does not prevent reloading other rows`() {

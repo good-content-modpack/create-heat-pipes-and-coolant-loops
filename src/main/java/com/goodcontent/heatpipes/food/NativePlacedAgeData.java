@@ -7,6 +7,8 @@ import java.io.OutputStream;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
+import java.util.function.ToIntFunction;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -15,6 +17,7 @@ import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.saveddata.SavedData;
 import net.minecraftforge.registries.ForgeRegistries;
@@ -45,6 +48,12 @@ public final class NativePlacedAgeData extends SavedData {
         if (!rows.containsKey(anchor.asLong()) && rows.size() >= MAX_ROWS) throw new IllegalStateException("Placed age bound exceeded");
         rows.put(anchor.asLong(), new Row(id(state), remaining, original.copyWithCount(1))); setDirty();
     }
+    public void placedAt(BlockPos anchor, BlockState state, int remaining, ItemStack original, long gameTime) {
+        if (original.hasTag()) bound(original.getTag());
+        ItemStack ambient = original.copyWithCount(1);
+        FoodThermalService.INSTANCE.settle(ambient, FoodThermalService.Storage.AMBIENT, gameTime);
+        placed(anchor, state, remaining, ambient);
+    }
     public Optional<ItemStack> debit(BlockPos anchor, BlockState before, int remaining) {
         Row previous = rows.get(anchor.asLong());
         if (previous == null) return Optional.empty(); // unmanaged old/native placed food
@@ -58,6 +67,25 @@ public final class NativePlacedAgeData extends SavedData {
         return Optional.of(previous.original().copy());
     }
     public void clear(BlockPos pos) { if (rows.remove(pos.asLong()) != null) setDirty(); }
+
+    Runnable retireExisting(BlockPos anchor) {
+        long key = anchor.asLong();
+        Row expected = rows.get(key);
+        return expected == null ? null : () -> {
+            if (rows.get(key) == expected) clear(anchor);
+        };
+    }
+
+    void reconcileChunk(ChunkPos chunk, Function<BlockPos, BlockState> stateAt, ToIntFunction<BlockState> remaining) {
+        boolean changed = rows.entrySet().removeIf(entry -> {
+            BlockPos anchor = BlockPos.of(entry.getKey());
+            if (anchor.getX() >> 4 != chunk.x || anchor.getZ() >> 4 != chunk.z) return false;
+            BlockState state = stateAt.apply(anchor);
+            Row previous = entry.getValue();
+            return !previous.block().equals(id(state)) || remaining.applyAsInt(state) != previous.remaining();
+        });
+        if (changed) setDirty();
+    }
     @Override public CompoundTag save(CompoundTag root) {
         root.putInt("v", 1); ListTag entries = new ListTag();
         rows.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> {

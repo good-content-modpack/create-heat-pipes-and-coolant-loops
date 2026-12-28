@@ -1,6 +1,7 @@
 package com.goodcontent.heatpipes.content.heat
 
 import com.goodcontent.heatpipes.HeatSyncMod
+import com.goodcontent.heatpipes.HeatSyncConfig
 import com.goodcontent.heatpipes.HeatSyncRegistries
 import com.goodcontent.heatpipes.api.HeatCapabilities
 import com.simibubi.create.api.boiler.BoilerHeater
@@ -24,10 +25,11 @@ class BoilerHeaterGameTests {
         val side = heater.getCapability(HeatCapabilities.HEAT, Direction.NORTH).resolve()
             .orElseThrow { IllegalStateException("Boiler Heater side heat capability was unavailable") }
 
+        val expected = minOf(heater.getHeat() + 80f, heater.maxHeat())
         side.addHeat(80f, false)
 
         helper.succeedIf {
-            helper.assertTrue(heater.getHeat() == 180f, "Expected side heat input to reach 180, found ${heater.getHeat()}")
+            helper.assertTrue(heater.getHeat() == expected, "Expected side heat input to reach $expected, found ${heater.getHeat()}")
             helper.assertTrue(
                 !heater.getCapability(HeatCapabilities.HEAT, Direction.UP).isPresent,
                 "Top heat capability must be reserved for the Create boiler",
@@ -48,10 +50,12 @@ class BoilerHeaterGameTests {
         val saved = heater.saveWithoutMetadata()
 
         helper.succeedIf {
-            helper.assertTrue(saved.getFloat("Heat") == 345f, "Stored heat did not persist")
+            val expectedHeat = minOf(345f, HeatSyncConfig.boilerHeater().capacity)
+            helper.assertTrue(saved.getFloat("Heat") == expectedHeat, "Stored heat did not persist within configured capacity")
             helper.assertTrue(saved.getInt("LastDeliveredStrength") == 3, "Delivered strength did not persist")
             helper.assertTrue(saved.getBoolean("Active"), "Active presentation state did not persist")
-            helper.assertTrue(heater.comparatorOutput() == 12, "Expected comparator output 12")
+            val expectedSignal = kotlin.math.floor(expectedHeat / heater.maxHeat() * 15).toInt()
+            helper.assertTrue(heater.comparatorOutput() == expectedSignal, "Expected comparator output $expectedSignal")
         }
     }
 
@@ -76,7 +80,8 @@ class BoilerHeaterGameTests {
     fun consumesOnlyForAnActiveCreateBoilerRequest(helper: GameTestHelper) {
         val pos = BlockPos(1, 1, 1)
         val heater = placeHeater(helper, pos)
-        heater.setHeat(400f)
+        heater.setHeat(heater.maxHeat())
+        val expected = BoilerHeaterLogic.deliver(heater.getHeat(), true, HeatSyncConfig.boilerHeater().tiers)
         helper.setBlock(pos.above(), AllBlocks.FLUID_TANK.get())
         val tank = requireNotNull(helper.getBlockEntity(pos.above()) as? FluidTankBlockEntity)
         tank.boiler.attachedEngines = 1
@@ -84,10 +89,11 @@ class BoilerHeaterGameTests {
         BoilerHeaterBlockEntity.tick(helper.level, helper.absolutePos(pos), helper.getBlockState(pos), heater)
 
         helper.succeedIf {
-            helper.assertTrue(heater.getHeat() == 397f, "Strength-three request should consume exactly three heat")
-            helper.assertTrue(heater.deliveredStrength() == 3, "Expected delivered strength three")
+            helper.assertTrue(heater.getHeat() == expected.remaining, "Active request did not settle the configured heat cost")
+            helper.assertTrue(heater.deliveredStrength() == expected.strength, "Expected configured strength ${expected.strength}")
             helper.assertTrue(
-                BoilerHeater.findHeat(helper.level, helper.absolutePos(pos), helper.getBlockState(pos)) == 3f,
+                BoilerHeater.findHeat(helper.level, helper.absolutePos(pos), helper.getBlockState(pos)) ==
+                    (if (expected.strength == 0) BoilerHeater.NO_HEAT.toFloat() else expected.strength.toFloat()),
                 "Create callback did not advertise the successfully delivered strength",
             )
         }

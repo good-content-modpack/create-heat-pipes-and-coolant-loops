@@ -17,18 +17,19 @@ abstract class SlotMixin {
     @Inject(method = "safeInsert(Lnet/minecraft/world/item/ItemStack;I)Lnet/minecraft/world/item/ItemStack;", at = @At("HEAD"))
     private void heatSync$captureInsert(ItemStack source, int requestedCount, CallbackInfoReturnable<ItemStack> cir) {
         HEAT_SYNC_CAPTURE.remove();
-        ItemStack destination = ((Slot) (Object) this).getItem();
-        if (!destination.isEmpty() && FoodStackMergeService.canMerge(destination, source)) {
-            HEAT_SYNC_CAPTURE.set(new MergeCapture(destination.copy(), source.copy()));
-        }
     }
 
     @Redirect(
             method = "safeInsert(Lnet/minecraft/world/item/ItemStack;I)Lnet/minecraft/world/item/ItemStack;",
             at = @At(value = "INVOKE", target = "Lnet/minecraft/world/item/ItemStack;isSameItemSameTags(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemStack;)Z")
     )
-    private boolean heatSync$allowThermalFoodMerge(ItemStack destination, ItemStack source) {
-        return FoodStackMergeService.canMerge(destination, source);
+    private boolean heatSync$allowThermalFoodMerge(ItemStack destination, ItemStack source, ItemStack requested, int count) {
+        boolean compatible = FoodStackMergeService.canMerge(destination, source);
+        if (compatible && count > 0 && FoodStackMergeService.needsThermalMerge(destination, source)
+                && destination.getCount() < ((Slot) (Object) this).getMaxStackSize(source)) {
+            HEAT_SYNC_CAPTURE.set(new MergeCapture(destination.copy(), source.copy()));
+        }
+        return compatible;
     }
 
     @Redirect(

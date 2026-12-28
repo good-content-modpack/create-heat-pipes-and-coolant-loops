@@ -11,10 +11,13 @@
     "forge.ItemHandlerHelperMixin",
     "forge.ItemStackHandlerMixin",
     "forge.InvWrapperMixin",
+    "forge.SidedInvWrapperMixin",
+    "forge.ForgePlacementMixin",
     "minecraft.AbstractCookingRecipeMixin",
     "minecraft.AbstractContainerMenuMixin",
     "minecraft.AbstractFurnaceBlockEntityMixin",
     "minecraft.BlockEntityMixin",
+    "minecraft.ServerLevelBlockChangeMixin",
     "minecraft.HopperBlockEntityMixin",
     "minecraft.InventoryMixin",
     "minecraft.ItemEntityMixin",
@@ -26,6 +29,7 @@
     "food.UbesDelightBakingMatRecipeMixin"
   ],
   "client": [
+    "minecraft.ItemColorsMixin",
     "create.client.FanScenesMixin",
     "create.client.CrafterScenesMixin",
     "create.client.ProcessingScenesMixin",

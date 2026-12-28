@@ -12,7 +12,7 @@ internal object CuriosCarriedInventories {
     fun walk(player: ServerPlayer, transform: (ItemStack) -> ItemStack, seen: MutableSet<Any>) {
         CuriosApi.getCuriosInventory(player).ifPresent { handler ->
             handler.getCurios().values.forEach { stacksHandler ->
-                CarriedFoodWalk.walkHandler(stacksHandler.getStacks(), transform, seen, depth = 1)
+                CarriedFoodWalk.walkHandler(stacksHandler.getStacks(), transform, seen, depth = 0)
             }
         }
     }

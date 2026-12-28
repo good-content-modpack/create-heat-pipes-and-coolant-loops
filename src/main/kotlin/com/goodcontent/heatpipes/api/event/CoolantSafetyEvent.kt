@@ -1,12 +1,14 @@
 package com.goodcontent.heatpipes.api.event
 
 import net.minecraft.core.BlockPos
+import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraftforge.eventbus.api.Event
 
 /** Observes excess network heat and its subsequent safe conversion through coolant. */
 class CoolantSafetyEvent(
     val player: ServerPlayer,
+    val level: ServerLevel,
     exchangerPosition: BlockPos,
     val episodeId: String,
     val stage: Stage,

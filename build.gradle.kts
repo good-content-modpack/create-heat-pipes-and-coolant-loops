@@ -3,6 +3,9 @@ import groovy.json.JsonSlurper
 import java.awt.Color
 import java.awt.image.BufferedImage
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.StandardCopyOption
 import java.util.zip.ZipFile
 import javax.imageio.ImageIO
 
@@ -84,15 +87,17 @@ data class BuiltinCoolantAssetDefinition(
     val hotFluidPath: String,
 )
 
-fun builtinCoolantAssetDefinitions(coolantDir: File, modId: String): List<BuiltinCoolantAssetDefinition> {
-    if (!coolantDir.isDirectory) {
-        return emptyList()
+fun bundledCoolantFiles(coolantDir: File): List<File> {
+    val root = coolantDir.toPath()
+    if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) return emptyList()
+    return Files.walk(root).use { paths ->
+        paths.filter { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) && it.fileName.toString().endsWith(".json") }
+            .sorted().map { it.toFile() }.toList()
     }
+}
 
-    return coolantDir.listFiles { file -> file.extension == "json" }
-        .orEmpty()
-        .sortedBy { it.name }
-        .map { file ->
+fun builtinCoolantAssetDefinitions(coolantFiles: List<File>, modId: String): List<BuiltinCoolantAssetDefinition> {
+    return coolantFiles.map { file ->
             val json = JsonSlurper().parse(file) as Map<*, *>
             val hotFluid = json["hot_fluid"] as String
             val separatorIndex = hotFluid.indexOf(':')
@@ -100,6 +105,9 @@ fun builtinCoolantAssetDefinitions(coolantDir: File, modId: String): List<Builti
             val namespace = hotFluid.substring(0, separatorIndex)
             val hotFluidPath = hotFluid.substring(separatorIndex + 1)
             require(namespace == modId) { "Bundled hot fluid $hotFluid must use namespace $modId" }
+            require(hotFluidPath.split('/').all { it.matches(Regex("[a-z0-9_.-]+")) && it != "." && it != ".." }) {
+                "Bundled hot fluid $hotFluid has a noncanonical texture resource path in $file"
+            }
             BuiltinCoolantAssetDefinition(json["cold_fluid"] as String, hotFluidPath)
         }
 }
@@ -156,7 +164,14 @@ sourceSets.main {
     resources.srcDir("src/generated/resources")
 }
 
-val generatedFluidTextureDir = layout.projectDirectory.dir("src/generated/resources/assets/$modId/textures/block")
+val generatedFluidResourceRoot = layout.buildDirectory.dir("generated/hot-fluid-resources")
+val generatedFluidTextureDir = generatedFluidResourceRoot.map { it.dir("assets/$modId/textures/block") }
+sourceSets.main { resources.srcDir(generatedFluidResourceRoot) }
+
+// Retain the tracked texture snapshots for reference, but package only the task-owned set.
+val legacyFluidTextures = setOf("hot_water_flow.png", "hot_water_still.png", "hot_water_flow.png.mcmeta", "hot_water_still.png.mcmeta")
+    .map { file("src/generated/resources/assets/$modId/textures/block/$it").absoluteFile }.toSet()
+tasks.processResources { exclude { it.file.absoluteFile in legacyFluidTextures } }
 val bundledCoolantDir = layout.projectDirectory.dir("src/main/resources/data/$modId/liquid_coolants")
 val generatedBundledCoolantDir = layout.projectDirectory.dir("src/generated/resources/data/$modId/liquid_coolants")
 val bundledCoolantIndexFile = generatedBundledCoolantDir.file("_index.txt")
@@ -168,10 +183,20 @@ val generateHotFluidTextures by tasks.registering {
     outputs.dir(generatedFluidTextureDir)
 
     doLast {
-        val outputDir = generatedFluidTextureDir.asFile
-        outputDir.deleteRecursively()
-        outputDir.mkdirs()
-        val definitions = builtinCoolantAssetDefinitions(bundledCoolantDir.asFile, modId)
+        val definitions = builtinCoolantAssetDefinitions(bundledCoolantFiles(bundledCoolantDir.asFile), modId)
+        val outputDir = generatedFluidTextureDir.get().asFile.toPath().toAbsolutePath().normalize()
+        require(outputDir == outputDir.toFile().canonicalFile.toPath()) { "Unsafe generated texture output root $outputDir" }
+        val generated = temporaryDir.toPath().resolve("textures")
+        if (Files.exists(generated)) Files.walk(generated).use { paths ->
+            paths.sorted(Comparator.reverseOrder()).forEach { Files.delete(it) }
+        }
+        Files.createDirectories(generated)
+        fun destination(name: String): File {
+            val target = generated.resolve(name).normalize()
+            require(target != generated && target.startsWith(generated)) { "Texture path escaped generated output: $name" }
+            Files.createDirectories(target.parent)
+            return target.toFile()
+        }
 
         ZipFile(clientJar).use { zip ->
             fun readVanillaTexture(name: String): BufferedImage {
@@ -181,7 +206,7 @@ val generateHotFluidTextures by tasks.registering {
 
             fun copyMeta(inputPath: String, outputName: String) {
                 val entry = requireNotNull(zip.getEntry(inputPath)) { "Missing client asset $inputPath in $clientJar" }
-                outputDir.resolve(outputName).writeBytes(zip.getInputStream(entry).use { it.readBytes() })
+                destination(outputName).writeBytes(zip.getInputStream(entry).use { it.readBytes() })
             }
 
             definitions.forEach { definition ->
@@ -193,12 +218,14 @@ val generateHotFluidTextures by tasks.registering {
 
                 val still = transformHotFluidTexture(readVanillaTexture(stillSource))
                 val flow = transformHotFluidTexture(readVanillaTexture(flowSource))
-                ImageIO.write(still, "png", outputDir.resolve("${definition.hotFluidPath}_still.png"))
-                ImageIO.write(flow, "png", outputDir.resolve("${definition.hotFluidPath}_flow.png"))
+                ImageIO.write(still, "png", destination("${definition.hotFluidPath}_still.png"))
+                ImageIO.write(flow, "png", destination("${definition.hotFluidPath}_flow.png"))
                 copyMeta("${stillSource}.mcmeta", "${definition.hotFluidPath}_still.png.mcmeta")
                 copyMeta("${flowSource}.mcmeta", "${definition.hotFluidPath}_flow.png.mcmeta")
             }
         }
+        // Parse and render everything before replacing only this task's resource subtree.
+        project.sync { from(generated.toFile()); into(outputDir.toFile()) }
     }
 }
 
@@ -209,9 +236,7 @@ val generateBundledCoolantIndex by tasks.registering {
     doLast {
         val outputFile = bundledCoolantIndexFile.asFile
         outputFile.parentFile.mkdirs()
-        val entries = fileTree(bundledCoolantDir) {
-            include("**/*.json")
-        }.files
+        val entries = bundledCoolantFiles(bundledCoolantDir.asFile)
             .map { file ->
                 val relativePath = bundledCoolantDir.asFile.toPath().relativize(file.toPath()).toString()
                     .replace(File.separatorChar, '/')
@@ -268,20 +293,29 @@ dependencies {
     compileOnly(deobf("curse.maven:diet-443570:4813904"))
     compileOnly(deobf("curse.maven:hexerei-548599:$hexereiCurseFileId"))
     // Existing optional Water/Spice source APIs, not JAR packaging or runtime ownership.
-    for ((propertyName, apiClass) in mapOf(
-        "typedWaterCompileClasses" to "com/goodcontent/watercollection/api/NativeDrinkProducedEvent.class",
-        "typedSpiceCompileClasses" to "com/goodcontent/spicesandseasoning/api/event/NativePlacedServingEvent.class"
+    for ((propertyName, requiredClasses) in mapOf(
+        "typedWaterCompileClasses" to listOf("com/goodcontent/watercollection/api/NativeDrinkProducedEvent.class"),
+        "typedSpiceCompileClasses" to listOf(
+            "com/goodcontent/spicesandseasoning/api/event/NativePlacedAgeEvent.class",
+            "com/goodcontent/spicesandseasoning/seasoning/KaleidoscopePlacedFood.class"
+        )
     )) {
-        val path = providers.gradleProperty(propertyName).orNull
-            ?: throw GradleException("Bind -P$propertyName=/absolute/classes/path for native age source")
-        check(file(path).resolve(apiClass).isFile) { "Missing native age source API $apiClass at $path" }
-        compileOnly(files(path))
+        val provider = providers.provider {
+            val path = providers.gradleProperty(propertyName).orNull
+                ?: throw GradleException("Bind -P$propertyName=/absolute/classes/path to the compiled native age source API")
+            val root = file(path).canonicalFile
+            val missing = requiredClasses.filterNot { root.resolve(it).isFile }
+            check(missing.isEmpty()) { "Missing native age source APIs at $root for $propertyName: ${missing.joinToString()}" }
+            root
+        }
+        compileOnly(files(provider))
     }
     // Optional: carried-food walk covers Curios slots when the pack runs Curios.
     compileOnly(deobf("curse.maven:curios-api-309927:$curiosCurseFileId"))
 
     testImplementation(kotlin("test"))
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
+    testImplementation("org.ow2.asm:asm:9.7.1")
     testImplementation(deobf("curse.maven:pneumaticcraft-repressurized-281849:$pneumaticCraftCurseFileId"))
 }
 
@@ -330,16 +364,33 @@ tasks.named("sourcesJar") {
 }
 
 tasks.named<Jar>("jar") {
+    destinationDirectory.set(layout.buildDirectory.dir("dev-libs"))
+    archiveClassifier.set("dev")
     finalizedBy("reobfJar")
 }
 
-val stageRuntimeJar by tasks.registering(Copy::class) {
+val stageRuntimeJar by tasks.registering {
     group = "build"
-    description = "Stages the reobfuscated runtime jar into build/libs using the canonical release filename."
-    dependsOn(tasks.named("reobfJar"))
-    from(layout.buildDirectory.file("reobfJar/output.jar"))
-    into(layout.buildDirectory.dir("libs"))
-    rename { "${base.archivesName.get()}-$version.jar" }
+    description = "Stages the successful in-place ForgeGradle reobfuscation to the canonical runtime path."
+    val reobf = tasks.named<net.minecraftforge.gradle.userdev.tasks.RenameJarInPlace>("reobfJar")
+    val remapped = reobf.flatMap { it.input }
+    val canonical = layout.buildDirectory.file("libs/${base.archivesName.get()}-$version.jar")
+    dependsOn(reobf)
+    inputs.file(remapped).withPropertyName("reobfuscatedJar")
+    outputs.file(canonical)
+    outputs.upToDateWhen { false }
+    doLast {
+        check(reobf.get().state.didWork && reobf.get().state.failure == null) { "Expected a successful in-place reobfJar producer" }
+        val source = remapped.get().asFile.toPath()
+        val target = canonical.get().asFile.toPath()
+        Files.createDirectories(target.parent)
+        val scratch = Files.createTempFile(target.parent, ".heat-stage-", ".jar")
+        try {
+            Files.copy(source, scratch, StandardCopyOption.REPLACE_EXISTING)
+            check(Files.mismatch(source, scratch) == -1L) { "Staged runtime differs from reobfJar output" }
+            Files.move(scratch, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally { Files.deleteIfExists(scratch) }
+    }
 }
 
 tasks.named("assemble") {
@@ -444,12 +495,21 @@ tasks.register("verifyFast") {
     dependsOn(tasks.named("check"))
 }
 
-tasks.register("verifyFull") {
+val verifyFull by tasks.registering {
     group = "verification"
     description = "Runs fast checks and Forge GameTests with and without Cold Sweat."
     dependsOn(tasks.named("verifyFast"))
     dependsOn(tasks.named("headlessGameTest"))
     dependsOn(headlessGameTestNoColdSweat)
+}
+
+gradle.taskGraph.whenReady {
+    if (hasTask(verifyFull.get())) {
+        check(includeColdSweatRuntime.get()) { "verifyFull requires the parent Cold Sweat-present run; use headlessGameTest for one profile" }
+        check(hasTask(tasks.named("runGameTestServer").get()) && hasTask(headlessGameTestNoColdSweat.get())) {
+            "verifyFull requires both the present parent and absent child native runs"
+        }
+    }
 }
 
 // Mixin's reobfuscation mappings are produced by the Java annotation processor.

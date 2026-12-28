@@ -3,6 +3,9 @@ package com.goodcontent.heatpipes.content.coolant
 import net.minecraft.resources.ResourceLocation
 
 object CoolantExchangeLogic {
+    internal fun shouldRetry(converted: Boolean, beforeHeat: Float, afterHeat: Float): Boolean =
+        !converted && beforeHeat != afterHeat
+
     fun computeExchange(
         fluidId: ResourceLocation,
         amount: Int,

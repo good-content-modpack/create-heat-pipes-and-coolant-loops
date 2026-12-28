@@ -54,7 +54,7 @@ internal class ThermalSurfaceVariant(private val owner: ThermalSurfaceMachine) {
         }
         this.transfer = transfer.toFloat()
         this.envelope = envelope.toFloat()
-        this.serialized = validatedSettings.copy()
+        serialized = CompoundTag().also { it.put(SETTINGS_KEY, validatedSettings.getCompound(SETTINGS_KEY).copy()) }
     }
 
     fun reset() {

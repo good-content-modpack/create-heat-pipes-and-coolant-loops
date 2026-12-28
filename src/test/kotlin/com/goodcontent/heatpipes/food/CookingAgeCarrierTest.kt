@@ -8,14 +8,18 @@ import net.minecraft.world.item.Items
 import kotlin.test.*
 
 class CookingAgeCarrierTest {
+    private var adapterReads = 0
+    private var adapterWrites = 0
     private val adapter = object : CookingAgeApi.Carrier {
         override fun handles(stack: ItemStack) = stack.`is`(Items.PAPER)
         override fun read(stack: ItemStack): List<ItemStack> {
+            adapterReads++
             if (stack.tag?.getBoolean("cycle") == true) return listOf(stack)
             val children = stack.tag?.getList("paid", 10) ?: return emptyList()
             return (0 until children.size).map { ItemStack.of(children.getCompound(it)) }
         }
         override fun write(stack: ItemStack, children: List<ItemStack>) {
+            adapterWrites++
             val stored = ListTag()
             children.forEach { stored.add(it.save(net.minecraft.nbt.CompoundTag())) }
             stack.orCreateTag.put("paid", stored)
@@ -90,10 +94,36 @@ class CookingAgeCarrierTest {
         CookingAgeApi.transfer(listOf(CookingAgeApi.Input(tree, FoodThermalService.Storage.AMBIENT)), max, 0)
         assertTrue(CookingAgeApi.settleCarrier(max, FoodThermalService.Storage.AMBIENT, 100))
         val unchanged = max.tag!!.copy()
-        assertFailsWith<IllegalArgumentException> {
-            CookingAgeApi.transfer(listOf(CookingAgeApi.Input(max, FoodThermalService.Storage.AMBIENT)), max, 200)
+        val failure = assertFailsWith<IllegalArgumentException> {
+            CookingAgeApi.transfer(listOf(CookingAgeApi.Input(max.copy(), FoodThermalService.Storage.AMBIENT)), max, 200)
         }
+        assertTrue(failure.message.orEmpty().contains("traversal bound"))
         assertEquals(unchanged, max.tag)
+    }
+    @Test fun `transfer rejects object alias but accepts a distinct equal stack`() = withCarrier {
+        val output = carrier(ItemStack(Items.BEEF))
+        val original = output.tag!!.copy()
+        val ambient = FoodThermalService.Storage.AMBIENT
+        assertFailsWith<IllegalArgumentException> {
+            CookingAgeApi.transfer(listOf(CookingAgeApi.Input(output, ambient)), output, 100)
+        }
+        assertEquals(original, output.tag)
+        val input = output.copy()
+        CookingAgeApi.transfer(listOf(CookingAgeApi.Input(input, ambient)), output, 100)
+        assertEquals(original, input.tag)
+        assertTrue(adapter.read(output).single().`is`(Items.PAPER))
+    }
+    @Test fun `root payload is decoded and published only once per update`() = withCarrier {
+        val output = carrier(carrier(ItemStack(Items.BEEF)))
+        val ambient = FoodThermalService.Storage.AMBIENT
+        for (update in listOf({ CookingAgeApi.settleCarrier(output, ambient, 100) }, { CookingAgeApi.rebaseCarrier(output, 200) })) {
+            adapterReads = 0
+            adapterWrites = 0
+            assertTrue(update())
+            assertEquals(2, adapterReads, "one read each for root and nested carrier")
+            assertEquals(2, adapterWrites, "one write each for root and nested carrier")
+        }
+        assertEquals(200, state(adapter.read(adapter.read(output).single()).single()).getLong("last_time"))
     }
     @Test fun `empty paid stack cannot be published even when emptied after capture`() = withCarrier {
         val source = ItemStack(Items.BEEF)
@@ -158,7 +188,9 @@ class CookingAgeCarrierTest {
             tests.`nested login rebase preserves active time only aging`()
             tests.`a nested carrier retains the remaining thaw delay after login`()
             tests.`duplicate late overlap and edible carriers fail closed`()
-            println("CookingAgeCarrierTest: 10 PASS (bootstrap JVM, not native acceptance)")
+            tests.`transfer rejects object alias but accepts a distinct equal stack`()
+            tests.`root payload is decoded and published only once per update`()
+            println("CookingAgeCarrierTest: 12 PASS (bootstrap JVM, not native acceptance)")
         }
     }
 }

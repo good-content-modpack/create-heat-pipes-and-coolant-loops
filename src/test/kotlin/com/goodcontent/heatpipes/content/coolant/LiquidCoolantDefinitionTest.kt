@@ -156,6 +156,19 @@ class LiquidCoolantDefinitionTest {
     }
 
     @Test
+    fun aPartialBucketNeedsARepresentableHeatDeltaInEitherDirection() {
+        val cold = id("minecraft:water")
+        val hot = id("heat_pipes:hot_water")
+        val tiny = LiquidCoolantDefinition(id("heat_pipes:tiny"), cold, hot, 0.001f, 0.001f)
+        assertEquals(0.000001f, tiny.heatRequired(1))
+        assertNull(CoolantExchangeLogic.computeExchange(cold, 1, 500f, 1000f, tiny))
+        assertNull(CoolantExchangeLogic.computeExchange(hot, 1, 500f, 1000f, tiny))
+        val normal = tiny.copy(heatPerBucket = 500f, coolingPerBucket = 250f)
+        assertEquals(499.5f, CoolantExchangeLogic.computeExchange(cold, 1, 500f, 1000f, normal)?.resultingHeat)
+        assertEquals(500.25f, CoolantExchangeLogic.computeExchange(hot, 1, 500f, 1000f, normal)?.resultingHeat)
+    }
+
+    @Test
     fun matchesHelpersUseExactFluidIds() {
         val definition = LiquidCoolantDefinition(
             id = id("heat_pipes:test"),

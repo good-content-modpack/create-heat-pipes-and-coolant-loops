@@ -1,17 +1,13 @@
 package com.goodcontent.heatpipes
 
 import com.goodcontent.heatpipes.compat.ponder.HeatSyncPonderPlugin
-import com.goodcontent.heatpipes.food.FoodThermalService
 import net.createmod.ponder.foundation.PonderIndex
 import net.minecraftforge.eventbus.api.IEventBus
-import net.minecraftforge.client.event.RegisterColorHandlersEvent
 import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent
-import net.minecraftforge.registries.ForgeRegistries
 
 object HeatSyncClient {
     fun register(modBus: IEventBus) {
         modBus.addListener(::onClientSetup)
-        modBus.addListener(::onItemColors)
     }
 
     private fun onClientSetup(event: FMLClientSetupEvent) {
@@ -20,8 +16,4 @@ object HeatSyncClient {
         }
     }
 
-    private fun onItemColors(event: RegisterColorHandlersEvent.Item) {
-        val foods = ForgeRegistries.ITEMS.values.filter { it.defaultInstance.isEdible }.toTypedArray()
-        event.register({ stack, tintIndex -> if (tintIndex == 0) FoodThermalService.itemTint(stack) else 0xFFFFFF }, *foods)
-    }
 }

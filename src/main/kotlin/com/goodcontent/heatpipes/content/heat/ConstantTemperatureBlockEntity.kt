@@ -27,6 +27,9 @@ class ConstantTemperatureBlockEntity(
     IHaveGoggleInformation {
     private var heat: Float = targetTemperature(state)
     private var heatCapability: LazyOptional<IHeatStorage> = LazyOptional.of { this }
+    private var settlingTick = false
+    private val heatPublication = HeatPublication()
+    override fun defersHeatUpdate(): Boolean = true
 
     override fun load(tag: CompoundTag) {
         super.load(tag)
@@ -72,7 +75,10 @@ class ConstantTemperatureBlockEntity(
         val bounded = HeatStateMath.restore(heat, 0f, TARGET_TEMPERATURE)
         if (bounded == this.heat) return
         this.heat = bounded
-        setChanged()
+        if (!settlingTick) {
+            setChanged()
+            heatPublication.changed()
+        }
     }
 
     override fun addToGoggleTooltip(tooltip: MutableList<Component>, isPlayerSneaking: Boolean): Boolean {
@@ -86,10 +92,18 @@ class ConstantTemperatureBlockEntity(
 
     private fun serverTick() {
         val previousHeat = heat
-        heat = targetTemperature(blockState)
-        if (heat != previousHeat) setChanged()
-        HeatBlockEntity.transferAround(this, false)
-        if (heat != previousHeat) HeatBlockEntity.trySync(this)
+        settlingTick = true
+        try {
+            heat = targetTemperature(blockState)
+            HeatBlockEntity.transferAround(this, false)
+        } finally {
+            settlingTick = false
+            if (heat != previousHeat) {
+                setChanged()
+                heatPublication.changed()
+            }
+            heatPublication.flush { HeatBlockEntity.trySync(this) }
+        }
     }
 
     private fun targetTemperature(state: BlockState): Float =

@@ -7,8 +7,8 @@ internal object HeatStateMath {
     fun configuredMaximum(configured: Double, fallback: Float): Float =
         if (configured.isFinite() && configured > 0.0) configured.coerceAtMost(maxConfiguredHeat).toFloat() else fallback
 
-    fun restore(raw: Float, fallback: Float, maximum: Float): Float =
-        (if (raw.isFinite()) raw else fallback).coerceIn(0f, maximum)
+    fun restore(raw: Float, fallback: Float, maximum: Float, minimum: Float = 0f): Float =
+        (if (raw.isFinite()) raw else fallback).coerceIn(minimum, maximum)
 
     data class Debit(val remaining: Float, val moved: Float)
 

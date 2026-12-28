@@ -59,6 +59,26 @@ class FoodInventorySlotsTest {
         kotlin.test.assertSame(published, owner.getStackInSlot(0))
     }
 
+    @Test fun `carried scan enters two bag levels but does not query the third`() {
+        TestMinecraftBootstrap.bootstrap()
+        val root = ItemStackHandler(1)
+        val outer = ItemStackHandler(1)
+        val inner = ItemStackHandler(2)
+        root.setStackInSlot(0, ItemStack(Items.CHEST))
+        outer.setStackInSlot(0, ItemStack(Items.BARREL))
+        inner.setStackInSlot(0, ItemStack(Items.APPLE))
+        inner.setStackInSlot(1, ItemStack(Items.SHULKER_BOX))
+        val transformed = mutableListOf<net.minecraft.world.item.Item>()
+        CarriedFoodWalk.walkHandler(root, { stack -> transformed += stack.item; stack }, mutableSetOf(), depth = 0) { stack ->
+            when (stack.item) {
+                Items.CHEST -> outer
+                Items.BARREL -> inner
+                else -> error("queried beyond the second bag")
+            }
+        }
+        assertEquals(listOf(Items.CHEST, Items.BARREL, Items.APPLE, Items.SHULKER_BOX), transformed)
+    }
+
     @Test fun `carried rebase publishes a mutated snapshot but never writes through read only slots`() {
         TestMinecraftBootstrap.bootstrap()
         val handler = ObservedHandler(true)

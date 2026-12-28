@@ -44,6 +44,34 @@ class RadiogenicHeatDistributionTest {
         assertEquals(80f, RadiogenicHeatDistribution.distribute(80f, emptyList()))
     }
 
+    @Test fun `either ordering fills the saturated share into the larger target`() {
+        for (reverse in listOf(false, true)) {
+            val large = Storage(100f)
+            val small = Storage(10f)
+            val targets = listOf(large, small).let { if (reverse) it.reversed() else it }
+            assertEquals(0f, RadiogenicHeatDistribution.distribute(80f, targets))
+            assertEquals(70f, large.storedHeat)
+            assertEquals(10f, small.storedHeat)
+        }
+    }
+
+    @Test fun `nonfinite emission never calls a target and invalid real acceptance stops later offers`() {
+        val first = object : IHeatStorage by Storage(100f) {
+            var calls = 0
+            override fun addHeat(amount: Float, simulate: Boolean): Float {
+                calls++
+                return if (simulate) amount / 2 else Float.NaN
+            }
+        }
+        for (bad in listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY))
+            assertEquals(0f, RadiogenicHeatDistribution.distribute(bad, listOf(first)))
+        assertEquals(0, first.calls)
+        val later = Storage(100f)
+        assertEquals(80f, RadiogenicHeatDistribution.distribute(80f, listOf(first, later)))
+        assertEquals(2, first.calls)
+        assertEquals(0f, later.storedHeat)
+    }
+
     private class Storage(private val capacity: Float) : IHeatStorage {
         var storedHeat = 0f
         override fun getHeat(): Float = storedHeat

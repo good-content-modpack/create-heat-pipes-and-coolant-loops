@@ -7,6 +7,7 @@ import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.effect.MobEffect
 import net.minecraft.world.effect.MobEffectCategory
 import net.minecraft.world.entity.LivingEntity
+import net.minecraft.world.entity.player.Player
 import net.minecraft.world.food.FoodProperties
 import net.minecraft.world.item.Item
 import net.minecraft.world.item.Items
@@ -69,20 +70,19 @@ private class SystemDrainEffect(color: Int, private val diet: Boolean) : MobEffe
 }
 
 private object ThirstBridge {
-    private val pendingLoss = mutableMapOf<java.util.UUID, Double>()
-
     fun drain(player: ServerPlayer, amplifier: Int) {
         if (!ModList.get().isLoaded("thirst")) return
         player.getCapability(ModCapabilities.PLAYER_THIRST).ifPresent { thirst ->
             val now = thirst.thirst
             val quenched = thirst.quenched
-            // Vanilla Hunger's scale: one 20-point pool per 800 / level seconds.
-            val (whole, remainder) = FoodDrainPolicy.hydrationWithdrawal(pendingLoss[player.uuid] ?: 0.0, amplifier)
-            pendingLoss[player.uuid] = remainder
-            val next = (now - whole).coerceAtLeast(0)
-            thirst.thirst = next
-            thirst.quenched = quenched.coerceAtMost(next)
-            thirst.updateThirstData(player)
+            val persisted = player.persistentData.getCompound(Player.PERSISTED_NBT_TAG)
+            val pulse = FoodDrainPolicy.hydrationPulse(persisted, now, quenched, amplifier)
+            if (!persisted.isEmpty) player.persistentData.put(Player.PERSISTED_NBT_TAG, persisted)
+            if (pulse.changed) {
+                if (pulse.thirst != now) thirst.thirst = pulse.thirst
+                if (pulse.quenched != quenched) thirst.quenched = pulse.quenched
+                thirst.updateThirstData(player)
+            }
         }
     }
 }

@@ -3,37 +3,33 @@ package com.goodcontent.heatpipes.mixin.forge;
 import com.goodcontent.heatpipes.food.FoodStackMergeService;
 import net.minecraft.world.Container;
 import net.minecraft.world.item.ItemStack;
+import net.minecraftforge.items.ItemHandlerHelper;
 import net.minecraftforge.items.wrapper.InvWrapper;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Shadow;
-import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+import org.spongepowered.asm.mixin.injection.Group;
+import org.spongepowered.asm.mixin.injection.Redirect;
 
 @Mixin(value = InvWrapper.class, remap = false)
 abstract class InvWrapperMixin {
-    @Unique private static final ThreadLocal<MergeCapture> HEAT_SYNC_CAPTURE = new ThreadLocal<>();
-
-    @Shadow public abstract Container getInv();
-
-    @Inject(method = "insertItem", at = @At("HEAD"))
-    private void heatSync$captureInsert(int slot, ItemStack source, boolean simulate, CallbackInfoReturnable<ItemStack> cir) {
-        HEAT_SYNC_CAPTURE.remove();
-        ItemStack destination = getInv().getItem(slot);
-        if (!simulate && !destination.isEmpty() && FoodStackMergeService.canMerge(destination, source)) {
-            HEAT_SYNC_CAPTURE.set(new MergeCapture(slot, destination.copy(), source.copy()));
-        }
+    @Redirect(method = "insertItem", at = @At(value = "INVOKE",
+        target = "Lnet/minecraftforge/items/ItemHandlerHelper;canItemStacksStack(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemStack;)Z"))
+    private boolean heatSync$allowOwnedFoodMerge(ItemStack source, ItemStack destination) {
+        return ItemHandlerHelper.canItemStacksStack(source, destination) || FoodStackMergeService.canMergeThermal(source, destination);
     }
 
-    @Inject(method = "insertItem", at = @At("RETURN"))
-    private void heatSync$averageCommittedInsert(int slot, ItemStack source, boolean simulate, CallbackInfoReturnable<ItemStack> cir) {
-        MergeCapture capture = HEAT_SYNC_CAPTURE.get();
-        HEAT_SYNC_CAPTURE.remove();
-        if (capture == null || capture.slot() != slot) return;
-        int movedCount = capture.source().getCount() - cir.getReturnValue().getCount();
-        FoodStackMergeService.mergeInto(getInv().getItem(slot), capture.destination(), capture.source(), movedCount);
+    @Group(name = "heatSync$publishMerge", min = 4, max = 4)
+    @Redirect(method = "insertItem", require = 0, at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/world/Container;m_6836_(ILnet/minecraft/world/item/ItemStack;)V"))
+    private void heatSync$publishSrg(Container inventory, int slot, ItemStack replacement) {
+        heatSync$publishMojmap(inventory, slot, replacement);
     }
 
-    @Unique private record MergeCapture(int slot, ItemStack destination, ItemStack source) {}
+    @Group(name = "heatSync$publishMerge", min = 4, max = 4)
+    @Redirect(method = "insertItem", require = 0, at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/world/Container;setItem(ILnet/minecraft/world/item/ItemStack;)V"))
+    private void heatSync$publishMojmap(Container inventory, int slot, ItemStack replacement) {
+        FoodStackMergeService.foldReplacement(inventory, slot, replacement);
+        inventory.setItem(slot, replacement);
+    }
 }

@@ -19,7 +19,7 @@ abstract class HopperBlockEntityMixin {
     @Inject(method = "canMergeItems", at = @At("RETURN"), cancellable = true)
     private static void heatSync$allowThermalFoodMerge(ItemStack destination, ItemStack source, CallbackInfoReturnable<Boolean> cir) {
         if (!cir.getReturnValueZ() && destination.getCount() < destination.getMaxStackSize()
-                && FoodStackMergeService.canMerge(destination, source)) {
+                && FoodStackMergeService.canMergeThermal(destination, source)) {
             cir.setReturnValue(true);
         }
     }
@@ -34,8 +34,11 @@ abstract class HopperBlockEntityMixin {
             CallbackInfoReturnable<ItemStack> cir
     ) {
         HEAT_SYNC_CAPTURE.remove();
+        if (source.isEmpty() || !source.isEdible()) return;
         ItemStack destination = destinationContainer.getItem(slot);
-        if (!destination.isEmpty() && FoodStackMergeService.canMerge(destination, source)) {
+        if (destination.getCount() < destination.getMaxStackSize()
+                && FoodStackMergeService.needsThermalMerge(destination, source)
+                && FoodStackMergeService.canMerge(destination, source)) {
             HEAT_SYNC_CAPTURE.set(new MergeCapture(destination.copy(), source.copy()));
         }
     }

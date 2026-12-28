@@ -1,6 +1,12 @@
 package com.goodcontent.heatpipes.content.coolant
 
+import net.minecraft.core.BlockPos
+import net.minecraft.resources.ResourceLocation
 import java.util.UUID
+
+/** Pending legacy tokens stay unchanged so a cooling result keeps its original episode identity. */
+internal fun coolantEpisodeId(dimension: ResourceLocation, pos: BlockPos, nonce: UUID): String =
+    "heat:$dimension:${pos.asLong()}:$nonce"
 
 /** One observed excess-heat episode belongs to the operator at the time it opened. */
 internal class CoolantSafetyState {

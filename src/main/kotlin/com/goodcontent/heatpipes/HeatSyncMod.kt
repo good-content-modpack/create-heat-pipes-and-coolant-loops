@@ -6,13 +6,17 @@ import com.goodcontent.heatpipes.compat.pneumaticcraft.PneumaticHeatBridge
 import com.goodcontent.heatpipes.compat.create.CreateBoilerHeaterBridge
 import com.goodcontent.heatpipes.compat.BodyTemperatureEpisodes
 import com.goodcontent.heatpipes.food.FoodThermalService
+import com.goodcontent.heatpipes.api.IHeatStorage
+import com.goodcontent.heatpipes.api.IThermalBody
 import com.goodcontent.heatpipes.api.ThermalCapabilityBridge
+import com.goodcontent.heatpipes.api.impossible.IImpossibleMatterSource
 import com.goodcontent.heatpipes.content.coolant.LiquidCoolantManager
 import com.mojang.logging.LogUtils
 import net.minecraftforge.event.AddReloadListenerEvent
 import net.minecraftforge.event.RegisterCommandsEvent
 import net.minecraftforge.common.ForgeConfigSpec
 import net.minecraftforge.common.MinecraftForge
+import net.minecraftforge.common.capabilities.RegisterCapabilitiesEvent
 import net.minecraftforge.fml.common.Mod
 import net.minecraftforge.fml.ModList
 import net.minecraftforge.fml.config.ModConfig
@@ -36,6 +40,7 @@ class HeatSyncMod(modLoadingContext: FMLJavaModLoadingContext) {
 
         modLoadingContext.registerConfig(ModConfig.Type.COMMON, HeatSyncConfig.SPEC)
         modBus.addListener(::onCommonSetup)
+        modBus.addListener(::registerCapabilities)
         modBus.addListener(::onConfigLoading)
         modBus.addListener(::onConfigReloading)
         MinecraftForge.EVENT_BUS.addListener(::onAddReloadListeners)
@@ -57,6 +62,12 @@ class HeatSyncMod(modLoadingContext: FMLJavaModLoadingContext) {
         com.goodcontent.heatpipes.food.NativeAgeOwners.register()
 
         LOGGER.info("Loaded mod {}", MOD_ID)
+    }
+
+    private fun registerCapabilities(event: RegisterCapabilitiesEvent) {
+        event.register(IHeatStorage::class.java)
+        event.register(IThermalBody::class.java)
+        event.register(IImpossibleMatterSource::class.java)
     }
 
     private fun onConfigLoading(event: ModConfigEvent.Loading) {

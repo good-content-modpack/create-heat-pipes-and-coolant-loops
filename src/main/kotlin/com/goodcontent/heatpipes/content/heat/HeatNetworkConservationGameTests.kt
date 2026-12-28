@@ -32,7 +32,7 @@ class HeatNetworkConservationGameTests {
         pipes[0].setHeat(pipes[0].maxHeat())
         pipes[1].setHeat(pipes[1].maxHeat())
         val before = pipes.map { it.getHeat() }
-        HeatBlockEntity.transferAround(pipes[0])
+        pipes.forEach(HeatBlockEntity::transferAround)
         helper.assertTrue(pipes.map { it.getHeat() } == before, "Full receiver changed during no-op transfer")
         pipes[0].setHeat(300f)
         pipes[1].setHeat(100f)
@@ -95,8 +95,8 @@ class HeatNetworkConservationGameTests {
         val topBlocked = heater.getHeat() == 100f && top.getHeat() == 300f
         val lateral = place(helper, listOf(BlockPos(2, 1, 1))).single()
         lateral.setHeat(300f)
-        // Native peers settle an edge only from the lower packed position.
-        HeatBlockEntity.transferAround(heater)
+        // Structure rotation can reverse the native edge owner, so tick both sides.
+        listOf<HeatBlockEntity>(heater, lateral).forEach(HeatBlockEntity::transferAround)
         helper.assertTrue(topBlocked, "Boiler reserved top accepted heat")
         helper.assertTrue(heater.getHeat() > 100f && lateral.getHeat() < 300f, "Lateral boiler input blocked")
         helper.assertTrue(abs(heater.getHeat() + top.getHeat() + lateral.getHeat() - 700f) < 0.02, "Side transfer lost heat")
@@ -115,9 +115,11 @@ class HeatNetworkConservationGameTests {
         val lookup: (BlockPos) -> BlockEntity? = { pos -> visited += pos; helper.level.getBlockEntity(pos) }
         val sync: (BlockEntity) -> Unit = { updates += it }
         HeatBlockEntity.transferAround(sender, { pos -> pos != receiver.blockPos }, lookup, sync)
-        helper.assertTrue(receiver.blockPos !in visited && updates.isEmpty(), "Unloaded neighbor was queried or synced")
+        HeatBlockEntity.transferAround(receiver, { pos -> pos != sender.blockPos }, lookup, sync)
+        helper.assertTrue(receiver.blockPos !in visited && sender.blockPos !in visited && updates.isEmpty(), "Unloaded neighbor was queried or synced")
         helper.assertTrue(sender.getHeat() == 300f && receiver.getHeat() == 100f, "Unloaded neighbor exchanged heat")
         HeatBlockEntity.transferAround(sender, { true }, lookup, sync)
+        HeatBlockEntity.transferAround(receiver, { true }, lookup, sync)
         helper.assertTrue(updates.count { it === sender } == 1 && updates.count { it === receiver } == 1,
             "Transfer did not sync exactly both changed endpoints")
         helper.assertTrue(abs(sender.getHeat() + receiver.getHeat() - 400f) < 0.02, "Loaded exchange lost heat")
@@ -161,11 +163,16 @@ class HeatNetworkConservationGameTests {
         firebox.insertFuel(ItemStack(Items.COAL))
         firebox.serverTick { updates += it }
         helper.assertTrue(updates == listOf(firebox), "Burn start did not publish exactly one machine update")
-        helper.assertTrue(firebox.updateTag.getInt("BurnTicks") > 0 && firebox.updateTag.getFloat("Heat") > 100f,
-            "Fuel/heat missing from published firebox tag")
+        helper.assertTrue(firebox.updateTag.getFloat("Heat") == firebox.getHeat(), "Heat missing from published firebox tag")
+        val capped = firebox.saveWithoutMetadata().also { it.putFloat("Heat", firebox.maxHeat()); it.putInt("BurnTicks", 5) }
+        firebox.load(capped)
         updates.clear()
         firebox.serverTick { updates += it }
-        helper.succeedIf { helper.assertTrue(updates == listOf(firebox), "Steady burn did not publish its heat/burn change") }
+        val countdown = firebox.saveWithoutMetadata().getInt("BurnTicks")
+        helper.succeedIf {
+            helper.assertTrue(updates.isEmpty(), "Steady capped burn serialized a countdown-only packet")
+            helper.assertTrue(countdown == 4, "Steady burn did not persist its countdown")
+        }
     }
 
     @GameTest(template = "coolant_exchanger", timeoutTicks = 20)
@@ -176,7 +183,8 @@ class HeatNetworkConservationGameTests {
         val updates = mutableListOf<BlockEntity>()
         heater.setHeat(300f)
         heater.serverTick(false) { updates += it }
-        helper.assertTrue(updates.isEmpty(), "Inactive boiler emitted an update")
+        helper.assertTrue(updates == listOf(heater), "Direct heat write to idle boiler did not publish once")
+        updates.clear()
         heater.serverTick(true) { updates += it }
         helper.assertTrue(updates == listOf(heater), "Active boiler did not publish state/heat")
         val heatAfterFirst = heater.getHeat()
@@ -205,7 +213,7 @@ class HeatNetworkConservationGameTests {
         val pos = pipes[0].blockPos
         HeatSyncPipeThermalController.unenroll(helper.level, pos)
         pipes[0].onLoad() // mirrors chunk reattachment; no world or registry reset
-        HeatBlockEntity.transferAround(pipes[0])
+        pipes.forEach(HeatBlockEntity::transferAround)
         helper.succeedIf {
             helper.assertTrue(HeatSyncPipeThermalController.isEnrolled(helper.level, pos), "Reattached pipe not scheduled")
             helper.assertTrue(pipes[0].getHeat() < 300f && pipes[1].getHeat() > 100f, "Saved heat could not transfer")

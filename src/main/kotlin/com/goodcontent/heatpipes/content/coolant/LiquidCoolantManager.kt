@@ -13,40 +13,50 @@ private val COOLANT_GSON: Gson = Gson()
 private const val COOLANT_DIRECTORY = "liquid_coolants"
 
 object LiquidCoolantManager : SimpleJsonResourceReloadListener(COOLANT_GSON, COOLANT_DIRECTORY) {
-    @Volatile private var definitions: Map<ResourceLocation, LiquidCoolantDefinition> = emptyMap()
+    private val definitions = CoolantDefinitions()
+    internal fun snapshot(): Map<ResourceLocation, LiquidCoolantDefinition> = definitions.snapshot
 
     override fun apply(
         objectMap: Map<ResourceLocation, JsonElement>,
         resourceManager: ResourceManager,
         profiler: ProfilerFiller,
     ) {
-        val endpoints = LinkedHashMap<ResourceLocation, LiquidCoolantDefinition>()
-
-        objectMap.entries.sortedBy { it.key.toString() }.forEach { (id, json) ->
-            runCatching {
-                val definition = LiquidCoolantDefinition.fromJson(id, json.asJsonObject)
-                validateRegistered(definition.coldFluid, id, "cold_fluid")
-                validateRegistered(definition.hotFluid, id, "hot_fluid")
-                addDisjointCoolant(endpoints, definition)
-            }.onFailure { error ->
-                HeatSyncMod.LOGGER.error("Failed to load coolant definition {}", id, error)
+        definitions.rebuild { endpoints ->
+            objectMap.entries.sortedBy { it.key.toString() }.forEach { (id, json) ->
+                runCatching {
+                    val definition = LiquidCoolantDefinition.fromJson(id, json.asJsonObject)
+                    validateRegistered(definition.coldFluid, id, "cold_fluid")
+                    validateRegistered(definition.hotFluid, id, "hot_fluid")
+                    addDisjointCoolant(endpoints, definition)
+                }.onFailure { error ->
+                    HeatSyncMod.LOGGER.error("Failed to load coolant definition {}", id, error)
+                }
             }
         }
-
-        definitions = endpoints.toMap()
-        HeatSyncMod.LOGGER.info("Loaded {} liquid coolant definitions", endpoints.size / 2)
+        HeatSyncMod.LOGGER.info("Loaded {} liquid coolant definitions", snapshot().size / 2)
     }
 
-    fun supported(fluidId: ResourceLocation): Boolean = fluidId in definitions
+    fun supported(fluidId: ResourceLocation): Boolean = fluidId in snapshot()
 
-    fun find(fluidId: ResourceLocation): LiquidCoolantDefinition? = definitions[fluidId]
+    fun find(fluidId: ResourceLocation): LiquidCoolantDefinition? = snapshot()[fluidId]
 
-    fun clearForTests() { definitions = emptyMap() }
+    fun clearForTests() { definitions.rebuild {} }
 
     private fun validateRegistered(fluidId: ResourceLocation, definitionId: ResourceLocation, field: String) {
         require(ForgeRegistries.FLUIDS.containsKey(fluidId)) {
             "$field points at unknown fluid $fluidId in $definitionId"
         }
+    }
+}
+
+internal class CoolantDefinitions {
+    @Volatile var snapshot: Map<ResourceLocation, LiquidCoolantDefinition> = emptyMap()
+        private set
+
+    fun rebuild(collect: (MutableMap<ResourceLocation, LiquidCoolantDefinition>) -> Unit) {
+        val staged = LinkedHashMap<ResourceLocation, LiquidCoolantDefinition>()
+        collect(staged)
+        snapshot = java.util.Collections.unmodifiableMap(LinkedHashMap(staged))
     }
 }
 

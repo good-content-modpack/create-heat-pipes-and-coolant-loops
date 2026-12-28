@@ -11,28 +11,29 @@ object ThermalApi {
     @JvmStatic
     fun distributeHeat(level: ServerLevel, pos: BlockPos, heatHU: Double): Double {
         if (!heatHU.isFinite() || heatHU <= 0.0) return 0.0
-        val targets = mutableListOf<IThermalBody>()
-        val seen = Collections.newSetFromMap(IdentityHashMap<IThermalBody, Boolean>())
-        for (direction in Direction.values()) {
-            val adjacent = pos.relative(direction)
-            if (!level.hasChunkAt(adjacent)) continue
-            val entity = level.getBlockEntity(adjacent) ?: continue
-            entity.getCapability(ThermalCapabilities.BODY, direction.opposite).ifPresent { body ->
-                if (body.canConnect(direction.opposite) && seen.add(body)) targets += body
-            }
+        val targets = adjacentBodies(pos, level::hasChunkAt) { adjacent, side ->
+            level.getBlockEntity(adjacent)?.getCapability(ThermalCapabilities.BODY, side)?.resolve()?.orElse(null)
         }
         return distributeInto(heatHU, targets)
     }
 
-    internal fun distributeInto(heatHU: Double, targets: List<IThermalBody>): Double {
-        if (!heatHU.isFinite() || heatHU <= 0.0) return 0.0
-        var remaining = heatHU
-        targets.forEachIndexed { index, target ->
-            val offer = remaining / (targets.size - index)
-            if (offer <= 0.0) return remaining
-            val accepted = target.insertHeatHU(offer, false)
-            if (accepted.isFinite() && accepted in 0.0..offer) remaining -= accepted
+    internal fun adjacentBodies(pos: BlockPos, isLoaded: (BlockPos) -> Boolean,
+                                bodyAt: (BlockPos, Direction) -> IThermalBody?): List<IThermalBody> {
+        val targets = mutableListOf<IThermalBody>()
+        val seen = Collections.newSetFromMap(IdentityHashMap<IThermalBody, Boolean>())
+        for (direction in Direction.values()) {
+            val adjacent = pos.relative(direction)
+            if (!isLoaded(adjacent)) continue
+            val side = direction.opposite
+            val body = bodyAt(adjacent, side) ?: continue
+            if (body.canConnect(side) && seen.add(body)) targets += body
         }
-        return remaining
+        return targets
     }
+
+    internal fun distributeInto(heatHU: Double, targets: List<IThermalBody>): Double =
+        FairHeatOffers.distribute(heatHU, targets.size, abortOnInvalid = false,
+            quote = { index, amount -> targets[index].insertHeatHU(amount, true) },
+            commit = { index, amount -> targets[index].insertHeatHU(amount, false) },
+        )
 }

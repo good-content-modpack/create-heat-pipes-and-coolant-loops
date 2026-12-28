@@ -21,11 +21,11 @@ internal object FoodAgePolicy {
     fun validRate(rate: Double): Double? = rate.takeIf { it.isFinite() && it in 0.0..1.0 }
 
     /** The stage boundary this settle may reach: 1.0 stale, 1.5 spoiled, 2.0 rotten, 2.5 converted. */
-    fun nextStageBoundary(decay: Double): Double = when {
-        decay < 1.0 -> 1.0
-        decay < 1.5 -> 1.5
-        decay < 2.0 -> 2.0
-        else -> 2.5
+    fun nextStageBoundary(decay: Double): Double = when (stage(decay)) {
+        FoodThermalService.Stage.FRESH -> 1.0
+        FoodThermalService.Stage.STALE -> 1.5
+        FoodThermalService.Stage.SPOILED -> 2.0
+        FoodThermalService.Stage.ROTTEN, FoodThermalService.Stage.CONVERTED -> 2.5
     }
 
     fun stage(decay: Double): FoodThermalService.Stage {

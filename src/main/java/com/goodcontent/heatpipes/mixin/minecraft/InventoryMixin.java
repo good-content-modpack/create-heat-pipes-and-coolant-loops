@@ -27,7 +27,7 @@ abstract class InventoryMixin {
             int slot,
             ItemStack source
     ) {
-        FoodStackMergeService.mergeInto(destination, destination.copy(), source.copy(), movedCount);
+        FoodStackMergeService.mergeInto(destination, destination, source, movedCount);
         destination.grow(movedCount);
     }
 }

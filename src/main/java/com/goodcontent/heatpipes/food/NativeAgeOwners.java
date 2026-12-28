@@ -4,15 +4,19 @@ import com.goodcontent.heatpipes.api.CookingAgeApi;
 import com.goodcontent.watercollection.api.NativeDrinkProducedEvent;
 import com.goodcontent.spicesandseasoning.api.event.NativePlacedAgeEvent;
 import com.goodcontent.spicesandseasoning.seasoning.KaleidoscopePlacedFood;
+import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.TickTask;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.BlockItem;
 import net.minecraftforge.event.level.BlockEvent;
+import net.minecraftforge.event.level.ChunkEvent;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -58,23 +62,38 @@ public final class NativeAgeOwners {
             }
         });
         if (ModList.get().isLoaded("water_collection")) MinecraftForge.EVENT_BUS.register(NativeAgeOwners.class);
-        if (ModList.get().isLoaded("spices_and_seasoning") && ModList.get().isLoaded("kaleidoscope_cookery"))
+        if (ModList.get().isLoaded("spices_and_seasoning") && ModList.get().isLoaded("kaleidoscope_cookery")) {
             MinecraftForge.EVENT_BUS.register(Placed.class);
+            PlacedFoodUse.enabled = true;
+        }
     }
+    public static void blockChanged(ServerLevel level, BlockPos pos, BlockState before, BlockState after) {
+        if (PlacedFoodUse.enabled && level.getServer().isSameThread()) Placed.changed(level, pos, before, after);
+    }
+
     private static final class Placed {
         @SubscribeEvent public static void placed(BlockEvent.EntityPlaceEvent event) {
             if (!(event.getLevel() instanceof ServerLevel level) || !(event.getEntity() instanceof Player player)) return;
-            var state = event.getPlacedBlock();
+            var use = PlacedFoodUse.current(level, player);
+            if (use == null) return;
+            if (event instanceof BlockEvent.EntityMultiPlaceEvent multi) {
+                for (var snapshot : multi.getReplacedBlockSnapshots())
+                    capture(level, use, snapshot.getPos(), snapshot.getCurrentBlock());
+            } else capture(level, use, event.getPos(), event.getPlacedBlock());
+        }
+
+        private static void capture(ServerLevel level, PlacedFoodUse.Use use, BlockPos pos, BlockState state) {
+            if (!use.original.is(state.getBlock().asItem())) return;
             int remaining = KaleidoscopePlacedFood.remaining(state);
-            if (remaining < 1) return;
-            var anchor = KaleidoscopePlacedFood.anchor(event.getPos(), state);
-            if (!anchor.equals(event.getPos())) return;
-            ItemStack original = player.getItemInHand(InteractionHand.MAIN_HAND);
-            if (original.isEmpty() || !original.is(state.getBlock().asItem())) return;
-            try { NativePlacedAgeData.get(level).placed(anchor, state, remaining, original); }
-            catch (RuntimeException unsupported) {
-                com.mojang.logging.LogUtils.getLogger().warn("Native placed food age original not preserved at {}; KC placement remains native", anchor, unsupported);
-            }
+            if (remaining < 1 || !KaleidoscopePlacedFood.anchor(pos, state).equals(pos)) return;
+            var anchor = pos.immutable();
+            use.capture(() -> {
+                if (level.getBlockState(anchor) != state) return;
+                try { NativePlacedAgeData.get(level).placedAt(anchor, state, remaining, use.original, level.getGameTime()); }
+                catch (RuntimeException unsupported) {
+                    com.mojang.logging.LogUtils.getLogger().warn("Native placed food age original not preserved at {} from {}; KC placement remains native", anchor, use.hand, unsupported);
+                }
+            });
         }
         @SubscribeEvent public static void paidBite(NativePlacedAgeEvent event) {
             ItemStack portion = event.bite();
@@ -83,9 +102,23 @@ public final class NativeAgeOwners {
                 .ifPresent(original -> CookingAgeApi.transfer(List.of(new CookingAgeApi.Input(original,
                         FoodThermalService.Storage.AMBIENT)), portion, event.level().getGameTime()));
         }
-        @SubscribeEvent public static void broken(BlockEvent.BreakEvent event) {
-            if (event.getLevel() instanceof ServerLevel level && KaleidoscopePlacedFood.remaining(event.getState()) > 0)
-                NativePlacedAgeData.get(level).clear(KaleidoscopePlacedFood.anchor(event.getPos(), event.getState()));
+        static void changed(ServerLevel level, BlockPos pos, BlockState before, BlockState after) {
+            if (KaleidoscopePlacedFood.remaining(before) < 1) return;
+            var anchor = KaleidoscopePlacedFood.anchor(pos, before);
+            if (before.is(after.getBlock()) && (!anchor.equals(pos)
+                    || KaleidoscopePlacedFood.remaining(after) <= KaleidoscopePlacedFood.remaining(before))) return;
+            // A paid final bite publishes immediately after its block debit. Clear only
+            // the pre-change row afterward, never a replacement or that paid bite.
+            Runnable retire = NativePlacedAgeData.get(level).retireExisting(anchor);
+            if (retire != null) level.getServer().tell(new TickTask(level.getServer().getTickCount(), retire));
+        }
+
+        @SubscribeEvent public static void loaded(ChunkEvent.Load event) {
+            if (!(event.getLevel() instanceof ServerLevel level) || !(event.getChunk() instanceof LevelChunk chunk)) return;
+            level.getServer().tell(new TickTask(level.getServer().getTickCount(), () -> {
+                if (level.getChunkSource().getChunkNow(chunk.getPos().x, chunk.getPos().z) != chunk) return;
+                NativePlacedAgeData.get(level).reconcileChunk(chunk.getPos(), chunk::getBlockState, KaleidoscopePlacedFood::remaining);
+            }));
         }
     }
     @SubscribeEvent public static void nativeDrink(NativeDrinkProducedEvent event) {

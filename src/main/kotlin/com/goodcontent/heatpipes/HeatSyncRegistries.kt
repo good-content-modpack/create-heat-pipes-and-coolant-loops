@@ -176,7 +176,7 @@ object HeatSyncRegistries {
         source = FLUIDS.register(hotPath) {
             ForgeFlowingFluid.Source(properties)
         }
-        flowing = FLUIDS.register("flowing_$hotPath") {
+        flowing = FLUIDS.register(definition.flowingHotFluid.path) {
             ForgeFlowingFluid.Flowing(properties)
         }
 

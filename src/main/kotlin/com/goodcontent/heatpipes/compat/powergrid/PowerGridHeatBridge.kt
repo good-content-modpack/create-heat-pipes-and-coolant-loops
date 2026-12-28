@@ -3,6 +3,7 @@ package com.goodcontent.heatpipes.compat.powergrid
 import com.goodcontent.heatpipes.HeatSyncMod
 import com.goodcontent.heatpipes.api.HeatCapabilities
 import com.goodcontent.heatpipes.api.IHeatStorage
+import com.goodcontent.heatpipes.api.RevivingCapability
 import net.minecraft.core.Direction
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.world.level.block.entity.BlockEntity
@@ -31,14 +32,15 @@ object PowerGridHeatBridge {
         event.addListener(provider::invalidate)
     }
 
-    private class Provider(blockEntity: BlockEntity) : ICapabilityProvider {
-        private val heat = LazyOptional.of<IHeatStorage> { PowerGridHeatStorage(blockEntity) }
+    private class Provider(private val blockEntity: BlockEntity) : ICapabilityProvider {
+        private val heat = RevivingCapability<IHeatStorage> { PowerGridHeatStorage(blockEntity) }
 
         fun invalidate() = heat.invalidate()
 
         override fun <T : Any> getCapability(cap: Capability<T>, side: Direction?): LazyOptional<T> {
-            if (cap === HeatCapabilities.HEAT) {
-                return heat.cast()
+            // Attach runs during BE construction; only query after ownership and behavior exist.
+            if (cap === HeatCapabilities.HEAT && PowerGridHeatStorage.findThermal(blockEntity) != null) {
+                return heat.handle().cast()
             }
             return LazyOptional.empty()
         }

@@ -12,6 +12,7 @@ import com.simibubi.create.api.equipment.goggles.IHaveGoggleInformation
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.nbt.CompoundTag
+import net.minecraft.network.Connection
 import net.minecraft.network.chat.Component
 import net.minecraft.network.protocol.Packet
 import net.minecraft.network.protocol.game.ClientGamePacketListener
@@ -31,6 +32,8 @@ class HeatPipeBlockEntity(
     private val surface = ThermalSurfaceVariant(this)
     private var heat: Float = neutralHeat()
     private var heatCapability: LazyOptional<IHeatStorage> = LazyOptional.of { this }
+    private val heatPublication = HeatPublication()
+    override fun defersHeatUpdate(): Boolean = true
 
     override fun onLoad() {
         super.onLoad()
@@ -45,7 +48,7 @@ class HeatPipeBlockEntity(
     override fun load(tag: CompoundTag) {
         super.load(tag)
         surface.load(tag)
-        heat = if (tag.contains(HEAT_KEY)) boundedHeat(tag.getFloat(HEAT_KEY)) else neutralHeat()
+        heat = tag.restoreHeat(HEAT_KEY, neutralHeat(), maxHeat(), minHeat())
     }
 
     override fun saveAdditional(tag: CompoundTag) {
@@ -55,6 +58,8 @@ class HeatPipeBlockEntity(
     }
 
     override fun getUpdateTag(): CompoundTag = saveWithoutMetadata()
+    override fun handleUpdateTag(tag: CompoundTag) = load(tag)
+    override fun onDataPacket(net: Connection, pkt: ClientboundBlockEntityDataPacket) { pkt.tag?.let(::handleUpdateTag) }
     override fun getUpdatePacket(): Packet<ClientGamePacketListener> = ClientboundBlockEntityDataPacket.create(this)
 
     override fun <T : Any> getCapability(cap: Capability<T>, side: Direction?): LazyOptional<T> {
@@ -86,14 +91,14 @@ class HeatPipeBlockEntity(
         val next = boundedHeat(heat)
         if (next == this.heat) return
         this.heat = next
-        setChanged()
+        changedHeat()
     }
 
     override fun extractHeat(amount: Float, simulate: Boolean): Float {
         val debit = HeatStateMath.debit(heat, amount, minHeat()) ?: return 0f
         if (!simulate) {
             heat = debit.remaining
-            setChanged()
+            changedHeat()
         }
         return debit.moved
     }
@@ -104,9 +109,9 @@ class HeatPipeBlockEntity(
     override fun applySurface(transfer: Double, envelope: Double, validatedSettings: CompoundTag) {
         surface.apply(transfer, envelope, validatedSettings)
         heat = boundedHeat(heat)
-        setChanged()
+        changedHeat()
     }
-    override fun resetSurface() { surface.reset(); setChanged() }
+    override fun resetSurface() { surface.reset(); changedHeat() }
     override fun storedSurfaceTag(): CompoundTag = surface.storedTag()
     override fun transferRatio(): Float = surface.transferRatio()
     override fun envelopeRatio(): Float = surface.envelopeRatio()
@@ -116,13 +121,20 @@ class HeatPipeBlockEntity(
         return true
     }
 
-    private fun serverTick() {
-        if ((level?.gameTime ?: 0L) % TRANSFER_INTERVAL == 0L) {
-            HeatBlockEntity.transferAround(this)
-        }
+    private fun changedHeat() {
+        setChanged()
+        heatPublication.changed()
     }
 
-    private fun minHeat(): Float = HeatSyncConfig.pipeRange().floor
+    private fun serverTick() {
+        if ((level?.gameTime ?: 0L) % TRANSFER_INTERVAL == 0L) {
+            HeatBlockEntity.transferAround(this, false)
+        }
+        heatPublication.flush { HeatBlockEntity.trySync(this) }
+    }
+
+    internal fun minHeat(): Float = HeatSyncConfig.pipeRange().floor
+    override fun heatTransferInterval(): Long = TRANSFER_INTERVAL
 
     private fun boundedHeat(value: Float): Float {
         val range = HeatSyncConfig.pipeRange()

@@ -2,6 +2,7 @@ package com.goodcontent.heatpipes.food
 
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
+import net.minecraft.nbt.CompoundTag
 
 class FoodDrainPolicyTest {
     @Test
@@ -20,6 +21,19 @@ class FoodDrainPolicyTest {
             assertEquals(expected, withdrawn)
             assertEquals(0.0, pending, 1e-9)
         }
+    }
+
+    @Test
+    fun `persisted partial thirst is isolated per save and needs no sync until state changes`() {
+        val original = CompoundTag()
+        repeat(9) { assertFalse(FoodDrainPolicy.hydrationPulse(original, 20, 18, 3).changed) }
+        val samePlayerOtherWorld = CompoundTag()
+        assertFalse(FoodDrainPolicy.hydrationPulse(samePlayerOtherWorld, 20, 18, 3).changed)
+        val restored = original.copy()
+        val charged = FoodDrainPolicy.hydrationPulse(restored, 20, 20, 3)
+        assertEquals(FoodDrainPolicy.HydrationPulse(19, 19, true), charged)
+        assertTrue(restored.isEmpty)
+        assertTrue(FoodDrainPolicy.hydrationPulse(restored, 15, 20, 3).changed)
     }
 
     @Test

@@ -26,10 +26,10 @@ internal object CarriedFoodWalk {
             for (slot in list.indices) {
                 val next = transform(list[slot])
                 list[slot] = next
-                descend(next, transform, seen, depth = 1)
+                descend(next, transform, seen, depth = 0, ::itemHandler)
             }
         }
-        walkContainer(player.enderChestInventory, transform, seen, depth = 1)
+        walkContainer(player.enderChestInventory, transform, seen, depth = 0)
         if (ModList.get().isLoaded(CURIOS_MOD_ID)) CuriosCarriedInventories.walk(player, transform, seen)
     }
 
@@ -38,23 +38,28 @@ internal object CarriedFoodWalk {
             val stack = container.getItem(slot)
             val next = transform(stack)
             if (next !== stack) container.setItem(slot, next)
-            descend(next, transform, seen, depth)
+            descend(next, transform, seen, depth, ::itemHandler)
         }
     }
 
-    fun walkHandler(handler: IItemHandler, transform: (ItemStack) -> ItemStack, seen: MutableSet<Any>, depth: Int): Boolean {
+    fun walkHandler(handler: IItemHandler, transform: (ItemStack) -> ItemStack, seen: MutableSet<Any>, depth: Int,
+                    findHandler: (ItemStack) -> IItemHandler? = ::itemHandler): Boolean {
         if (depth > MAX_DEPTH || handler !is IItemHandlerModifiable || !seen.add(handler)) return false
         var changed = false
         for (slot in 0 until handler.slots) {
             if (FoodInventorySlots.update(handler, slot, shouldVisit = { true },
-                    updateContents = { descend(it, transform, seen, depth) }, transform = transform)) changed = true
+                    updateContents = { descend(it, transform, seen, depth, findHandler) }, transform = transform)) changed = true
         }
         return changed
     }
 
-    private fun descend(stack: ItemStack, transform: (ItemStack) -> ItemStack, seen: MutableSet<Any>, depth: Int): Boolean {
+    private fun itemHandler(stack: ItemStack): IItemHandler? =
+        stack.getCapability(ForgeCapabilities.ITEM_HANDLER).resolve().orElse(null)
+
+    private fun descend(stack: ItemStack, transform: (ItemStack) -> ItemStack, seen: MutableSet<Any>, depth: Int,
+                        findHandler: (ItemStack) -> IItemHandler?): Boolean {
         if (stack.isEmpty || depth >= MAX_DEPTH) return false
-        val handler = stack.getCapability(ForgeCapabilities.ITEM_HANDLER).resolve().orElse(null) ?: return false
-        return walkHandler(handler, transform, seen, depth + 1)
+        val handler = findHandler(stack) ?: return false
+        return walkHandler(handler, transform, seen, depth + 1, findHandler)
     }
 }

@@ -178,16 +178,15 @@ class ImpossibleMatterTransducerBlockEntity(
         return pendingAe <= MIN_AE
     }
 
-    private fun source(): IImpossibleMatterSource? {
-        val currentLevel = level ?: return null
+    private fun sources(): Sequence<IImpossibleMatterSource> = sequence {
+        val currentLevel = level ?: return@sequence
         for (direction in Direction.values()) {
             val neighborPos = blockPos.relative(direction)
             if (!currentLevel.isLoaded(neighborPos)) continue
             val neighbor = currentLevel.getBlockEntity(neighborPos) ?: continue
-            val source = neighbor.getCapability(ImpossibleMatterCapabilities.SOURCE, direction.opposite)
-            if (source.isPresent) return source.orElseThrow { IllegalStateException("Impossible source disappeared") }
+            val source = neighbor.getCapability(ImpossibleMatterCapabilities.SOURCE, direction.opposite).resolve().orElse(null)
+            if (source != null) yield(source)
         }
-        return null
     }
 
     private fun serverTick() {
@@ -198,13 +197,9 @@ class ImpossibleMatterTransducerBlockEntity(
             HeatBlockEntity.transferAround(this, false)
             if (meltIfUnsafe() || !injectPending()) return
             val grid = mainNode.grid ?: return
-            val source = source() ?: return
             val fePerUnit = containment.fee
-            val plan = EnergyLadderMath.exactUnbinding(
-                storedFe = feStorage.energyStored,
-                fePerUnit = fePerUnit,
-                unitsPerTick = HeatSyncConfig.transducerUnitsPerTick(),
-                preview = { source.unbind(it, true) },
+            val (source, plan) = EnergyLadderMath.firstUnbinding(
+                sources(), feStorage.energyStored, fePerUnit, HeatSyncConfig.transducerUnitsPerTick(),
                 gridDemand = { grid.energyService.getEnergyDemand(it) },
             ) ?: return
             if (feStorage.energyStored.toLong() / fePerUnit < plan.request) return

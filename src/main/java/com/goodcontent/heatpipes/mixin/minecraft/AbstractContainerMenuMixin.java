@@ -73,7 +73,9 @@ abstract class AbstractContainerMenuMixin {
     )
     private boolean heatSync$allowThermalFoodMerge(ItemStack source, ItemStack destination) {
         boolean compatible = FoodStackMergeService.canMerge(source, destination);
-        if (compatible) {
+        HEAT_SYNC_CAPTURE.remove();
+        if (compatible && destination.getCount() < destination.getMaxStackSize()
+                && FoodStackMergeService.needsThermalMerge(destination, source)) {
             HEAT_SYNC_CAPTURE.set(new MergeCapture(destination.copy(), source.copy()));
         }
         return compatible;

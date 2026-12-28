@@ -1,0 +1,6 @@
+{
+  "replace": false,
+  "values": [
+    { "id": "heat_pipes:impossible_matter_transducer", "required": false }
+  ]
+}

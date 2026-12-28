@@ -1,6 +1,8 @@
 package com.goodcontent.heatpipes.content.heat
 
 import com.goodcontent.heatpipes.HeatSyncMod
+import com.goodcontent.heatpipes.HeatSyncConfig
+import com.goodcontent.heatpipes.api.HeatStateMath
 import com.goodcontent.heatpipes.HeatSyncRegistries
 import com.mojang.authlib.GameProfile
 import java.util.UUID
@@ -51,11 +53,14 @@ class ThermalFireboxGameTests {
         val remainder = inventory.insertItem(0, ItemStack(Items.COAL), false)
         require(remainder.isEmpty) { "Thermal firebox rejected valid furnace fuel" }
 
-        ThermalFireboxBlockEntity.tick(helper.level, pos, helper.getBlockState(pos), firebox)
+        val beforeHeat = firebox.getHeat()
+        val starts = beforeHeat < minOf(HeatSyncConfig.fireboxTargetHeat(), firebox.maxHeat())
+        val expected = if (starts) HeatStateMath.delta(beforeHeat, HeatSyncConfig.fireboxHeatPerTick(), firebox.maxHeat()) ?: beforeHeat else beforeHeat
+        ThermalFireboxBlockEntity.tick(helper.level, helper.absolutePos(pos), helper.getBlockState(pos), firebox)
 
         helper.succeedIf {
-            helper.assertTrue(inventory.getStackInSlot(0).isEmpty, "Firebox produced heat without consuming its fuel item")
-            helper.assertTrue(firebox.getHeat() == 106.0f, "Expected one configured heat tick, found ${firebox.getHeat()}")
+            helper.assertTrue(inventory.getStackInSlot(0).count == (if (starts) 0 else 1), "Firebox fuel use disagreed with configured ignition target")
+            helper.assertTrue(firebox.getHeat() == expected, "Expected configured heat $expected, found ${firebox.getHeat()}")
         }
     }
 

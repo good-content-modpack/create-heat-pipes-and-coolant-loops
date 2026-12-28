@@ -143,10 +143,12 @@ object HeatSyncConfig {
 
         builder.push("radiation")
         pipeBlockTempRangeValue = builder
-            .comment("How far pipe-emitted Cold Sweat block temperature reaches.")
+            .comment("How far pipe-emitted Cold Sweat block temperature reaches. Restart required: captured during Cold Sweat registration.")
+            .worldRestart()
             .defineInRange("pipe_blocktemp_range", 5.0, 0.0, Double.MAX_VALUE)
         pipeBlockTempMaxEffectValue = builder
-            .comment("Absolute Cold Sweat MC temperature cap emitted by a pipe.")
+            .comment("Absolute Cold Sweat MC temperature cap emitted by a pipe. Restart required: captured during Cold Sweat registration.")
+            .worldRestart()
             .defineInRange("pipe_blocktemp_max_effect", 0.75, 0.0, Double.MAX_VALUE)
         builder.pop()
 

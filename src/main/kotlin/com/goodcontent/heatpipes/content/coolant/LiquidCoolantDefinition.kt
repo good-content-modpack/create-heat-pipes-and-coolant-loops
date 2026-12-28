@@ -24,6 +24,9 @@ data class LiquidCoolantDefinition(
         require(coldFluid != hotFluid) { "cold_fluid and hot_fluid must be different for $id" }
     }
 
+    internal val flowingHotFluid: ResourceLocation
+        get() = ResourceLocation.fromNamespaceAndPath(hotFluid.namespace, "flowing_${hotFluid.path}")
+
     fun matchesCold(fluidId: ResourceLocation): Boolean = coldFluid == fluidId
 
     fun matchesHot(fluidId: ResourceLocation): Boolean = hotFluid == fluidId

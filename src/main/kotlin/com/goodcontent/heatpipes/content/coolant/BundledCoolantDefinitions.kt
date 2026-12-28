@@ -4,6 +4,8 @@ import com.goodcontent.heatpipes.HeatSyncMod
 import com.google.gson.JsonParser
 import net.minecraft.resources.ResourceLocation
 import java.io.File
+import java.net.JarURLConnection
+import java.net.URL
 import java.nio.file.Files
 import kotlin.io.path.pathString
 
@@ -13,16 +15,23 @@ object BundledCoolantDefinitions {
 
     val definitions: List<LiquidCoolantDefinition> by lazy(::loadDefinitions)
 
-    private fun loadDefinitions(): List<LiquidCoolantDefinition> {
-        val definitions = resourcePaths().map(::loadDefinition)
+    private fun loadDefinitions(): List<LiquidCoolantDefinition> = validate(resourcePaths().map(::loadDefinition))
 
-        return definitions
-            .onEach { definition ->
-                require(definition.hotFluid.namespace == HeatSyncMod.MOD_ID) {
-                    "Bundled hot fluid ${definition.hotFluid} must be in namespace ${HeatSyncMod.MOD_ID}"
-                }
+    internal fun validate(definitions: List<LiquidCoolantDefinition>): List<LiquidCoolantDefinition> {
+        val coldOwners = HashMap<ResourceLocation, ResourceLocation>()
+        val registryOwners = HashMap<ResourceLocation, ResourceLocation>()
+        fun claim(owners: MutableMap<ResourceLocation, ResourceLocation>, kind: String, key: ResourceLocation, owner: ResourceLocation) {
+            val previous = owners.putIfAbsent(key, owner)
+            require(previous == null) { "Duplicate bundled coolant $kind $key in $previous and $owner" }
+        }
+        return definitions.sortedBy { it.id.toString() }.onEach { definition ->
+            require(definition.hotFluid.namespace == HeatSyncMod.MOD_ID) {
+                "Bundled hot fluid ${definition.hotFluid} must be in namespace ${HeatSyncMod.MOD_ID}"
             }
-            .sortedBy { it.id.toString() }
+            claim(coldOwners, "cold fluid", definition.coldFluid, definition.id)
+            claim(registryOwners, "generated fluid", definition.hotFluid, definition.id)
+            claim(registryOwners, "generated fluid", definition.flowingHotFluid, definition.id)
+        }
     }
 
     private fun resourcePaths(): List<String> {
@@ -40,12 +49,11 @@ object BundledCoolantDefinitions {
         }
     }
 
-    private fun discoverResourcePaths(): List<String> {
-        val directoryUrl = requireNotNull(javaClass.classLoader.getResource(DIRECTORY)) {
-            "Missing bundled coolant directory $DIRECTORY"
-        }
+    private fun discoverResourcePaths(): List<String> = discoverResourcePaths(
+        requireNotNull(javaClass.classLoader.getResource(DIRECTORY)) { "Missing bundled coolant directory $DIRECTORY" },
+    )
 
-        return when (directoryUrl.protocol) {
+    internal fun discoverResourcePaths(directoryUrl: URL): List<String> = when (directoryUrl.protocol) {
             "file" -> {
                 val root = File(directoryUrl.toURI()).toPath()
                 Files.walk(root).use { paths ->
@@ -60,14 +68,9 @@ object BundledCoolantDefinitions {
             }
 
             "jar" -> {
-                val marker = "!/$DIRECTORY/"
-                val separatorIndex = directoryUrl.path.indexOf(marker)
-                require(separatorIndex >= 0) {
-                    "Unable to resolve bundled coolant jar path from $directoryUrl"
-                }
-
-                val jarUrl = java.net.URL(directoryUrl.path.substring(0, separatorIndex))
-                java.util.jar.JarFile(File(jarUrl.toURI())).use { jar ->
+                val connection = directoryUrl.openConnection() as JarURLConnection
+                connection.useCaches = false
+                connection.jarFile.use { jar ->
                     jar.entries()
                         .asSequence()
                         .filter { !it.isDirectory && it.name.startsWith("$DIRECTORY/") && it.name.endsWith(".json") }
@@ -80,8 +83,7 @@ object BundledCoolantDefinitions {
                 "Unsupported resource protocol for bundled coolants: ${directoryUrl.protocol}. " +
                     "Expected generated index $INDEX to be present.",
             )
-        }
-    }
+        }.sorted()
 
     private fun loadDefinition(resourcePath: String): LiquidCoolantDefinition {
         require(resourcePath.startsWith("$DIRECTORY/") && resourcePath.endsWith(".json")) {
