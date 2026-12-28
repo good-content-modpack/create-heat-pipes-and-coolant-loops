@@ -52,6 +52,18 @@ class ReflectionBoundaryTest {
         }
     }
 
+    // The VM supplies Lookup to these exact Java 17 compiler bootstraps. It isn't
+    // available to the calling code. Still inspect every call-site type and argument.
+    private val compilerBootstraps = listOf(
+        java.lang.invoke.StringConcatFactory::class.java to setOf("makeConcat", "makeConcatWithConstants"),
+        java.lang.invoke.LambdaMetafactory::class.java to setOf("metafactory", "altMetafactory"),
+        java.lang.runtime.ObjectMethods::class.java to setOf("bootstrap")
+    ).flatMap { (owner, names) ->
+        owner.methods.filter { it.name in names }.map {
+            Handle(H_INVOKESTATIC, Type.getInternalName(owner), it.name, Type.getMethodDescriptor(it), false)
+        }
+    }.toSet()
+
     private fun reflectionReferences(bytecode: ByteArray): Set<String> {
         val hits = mutableSetOf<String>()
         fun type(owner: String) {
@@ -86,13 +98,39 @@ class ReflectionBoundaryTest {
                         when (value) { is Type -> descriptor(value); is Handle -> handle(value) }
                     }
                     override fun visitInvokeDynamicInsn(name: String, descriptor: String, bootstrapMethodHandle: Handle, vararg bootstrapMethodArguments: Any) {
-                        handle(bootstrapMethodHandle)
+                        val callSite = Type.getMethodType(descriptor)
+                        callSite.argumentTypes.forEach(::descriptor)
+                        descriptor(callSite.returnType)
+                        if (bootstrapMethodHandle !in compilerBootstraps) handle(bootstrapMethodHandle)
                         for (arg in bootstrapMethodArguments) visitLdcInsn(arg)
                     }
                 }
             }
         }, ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES)
         return hits
+    }
+
+    @Test
+    fun `compiler bootstrap cannot hide reflective arguments or call site types`() {
+        val factory = compilerBootstraps.single { it.name == "metafactory" }
+        fun fixture(site: String, target: Handle, bootstrap: Handle = factory) = ClassWriter(0).apply {
+            visit(V17, ACC_PUBLIC, "fixtures/CallSite", null, "java/lang/Object", null)
+            visitMethod(ACC_STATIC, "test", "()V", null, null).apply {
+                visitCode()
+                visitInvokeDynamicInsn("run", site, bootstrap, Type.getMethodType("()V"), target, Type.getMethodType("()V"))
+                visitInsn(POP); visitInsn(RETURN); visitMaxs(1, 0); visitEnd()
+            }
+            visitEnd()
+        }.toByteArray()
+        val site = "()Ljava/lang/Runnable;"
+        val ordinary = Handle(H_INVOKESTATIC, "fixtures/CallSite", "test", "()V", false)
+        val lookup = "java/lang/invoke/MethodHandles\$Lookup"
+        assertTrue(reflectionReferences(fixture(site, ordinary)).isEmpty())
+        assertTrue(lookup in reflectionReferences(fixture("()L$lookup;", ordinary)))
+        assertTrue(lookup in reflectionReferences(fixture(site, ordinary,
+            Handle(H_INVOKESTATIC, "fixtures/Other", factory.name, factory.desc, false))))
+        assertTrue("java/lang/Class.forName" in reflectionReferences(fixture(site,
+            Handle(H_INVOKESTATIC, "java/lang/Class", "forName", "(Ljava/lang/String;)Ljava/lang/Class;", false))))
     }
 
     @Test

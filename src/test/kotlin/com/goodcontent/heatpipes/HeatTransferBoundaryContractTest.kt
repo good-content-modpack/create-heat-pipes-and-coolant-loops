@@ -29,7 +29,10 @@ class HeatTransferBoundaryContractTest {
     @Test fun `native exchange syncs changed endpoints only`() {
         val source = Files.readString(root.resolve("api/HeatBlockEntity.kt"))
         val exchange = source.substringAfter("fun transferAround(source: HeatBlockEntity)").substringBefore("internal fun settleHeat")
-        assertTrue(exchange.contains("if (target.getHeat() != targetHeatBefore) sync(targetEntity)"))
+        val targetSyncs = exchange.lines().filter { "sync(targetEntity)" in it }.map { it.trim() }
+        kotlin.test.assertEquals(List(2) {
+            "if (target !is SelfPublishingHeatStorage && target.getHeat() != targetHeatBefore) sync(targetEntity)"
+        }, targetSyncs, "Both flow directions must sync changed endpoints exactly once")
         assertTrue(exchange.contains("if (syncSource && source.getHeat() != initialHeat) sync(sourceEntity)"))
         assertTrue(!exchange.contains("if (moved > 0f)"))
     }
