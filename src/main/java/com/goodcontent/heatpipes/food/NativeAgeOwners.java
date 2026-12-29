@@ -88,8 +88,10 @@ public final class NativeAgeOwners {
             if (remaining < 1 || !KaleidoscopePlacedFood.anchor(pos, state).equals(pos)) return;
             var anchor = pos.immutable();
             use.capture(() -> {
-                if (level.getBlockState(anchor) != state) return;
-                try { NativePlacedAgeData.get(level).placedAt(anchor, state, remaining, use.original, level.getGameTime()); }
+                BlockState installed = level.getBlockState(anchor);
+                if (!PlacedFoodUse.samePlacement(state, installed)
+                        || !KaleidoscopePlacedFood.anchor(anchor, installed).equals(anchor)) return;
+                try { NativePlacedAgeData.get(level).placedAt(anchor, installed, remaining, use.original, level.getGameTime()); }
                 catch (RuntimeException unsupported) {
                     com.mojang.logging.LogUtils.getLogger().warn("Native placed food age original not preserved at {} from {}; KC placement remains native", anchor, use.hand, unsupported);
                 }

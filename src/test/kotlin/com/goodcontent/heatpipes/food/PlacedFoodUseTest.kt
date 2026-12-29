@@ -1,14 +1,35 @@
 package com.goodcontent.heatpipes.food
 
+import net.minecraft.core.Direction
 import net.minecraft.world.InteractionHand
 import net.minecraft.world.InteractionResult
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
+import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.state.properties.BlockStateProperties
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
 
 class PlacedFoodUseTest {
+    @Test
+    fun `placement tolerates only a final horizontal rotation`() {
+        TestMinecraftBootstrap.bootstrap()
+        val facing = BlockStateProperties.HORIZONTAL_FACING
+        val north = Blocks.FURNACE.defaultBlockState().setValue(facing, Direction.NORTH)
+        val west = north.setValue(facing, Direction.WEST)
+        assertTrue(PlacedFoodUse.samePlacement(north, north))
+        assertTrue(PlacedFoodUse.samePlacement(north, west))
+        assertFalse(PlacedFoodUse.samePlacement(north, west.setValue(BlockStateProperties.LIT, true)))
+        assertFalse(PlacedFoodUse.samePlacement(north, Blocks.SMOKER.defaultBlockState().setValue(facing, Direction.WEST)))
+        assertFalse(PlacedFoodUse.samePlacement(north, Blocks.AIR.defaultBlockState()))
+        val cake = Blocks.CAKE.defaultBlockState()
+        assertTrue(PlacedFoodUse.samePlacement(cake, cake))
+        assertFalse(PlacedFoodUse.samePlacement(cake, cake.setValue(BlockStateProperties.BITES, 1)))
+    }
+
     @Test
     fun `offhand input snapshot survives consumption`() {
         TestMinecraftBootstrap.bootstrap()

@@ -8,6 +8,8 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.UseOnContext;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 
 /** Scope Forge's placement event to its use context and publish only after cancellation is resolved. */
 public final class PlacedFoodUse {
@@ -31,6 +33,14 @@ public final class PlacedFoodUse {
             if (parent == null) CURRENT.remove();
             else CURRENT.set(parent);
         }
+    }
+
+    /** KC can finish rotating the dish after Forge fires EntityPlaceEvent.
+     * Every other property, including bites, quality and multiblock part, must match. */
+    static boolean samePlacement(BlockState captured, BlockState installed) {
+        var facing = BlockStateProperties.HORIZONTAL_FACING;
+        return captured == installed || (captured.is(installed.getBlock()) && captured.hasProperty(facing)
+                && captured.setValue(facing, installed.getValue(facing)) == installed);
     }
 
     static Use current(ServerLevel level, Player player) {
