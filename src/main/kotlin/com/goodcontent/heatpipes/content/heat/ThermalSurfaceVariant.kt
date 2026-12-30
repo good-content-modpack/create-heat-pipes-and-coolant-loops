@@ -67,8 +67,9 @@ internal class ThermalSurfaceVariant(private val owner: ThermalSurfaceMachine) {
     fun transferRatio(): Float = transfer
     fun envelopeRatio(): Float = envelope
 
-    /** Lower rated bodies can have smaller working buffers; none exceed existing native caps. */
-    fun cappedCapacity(nativeMaximum: Float): Float = nativeMaximum * envelope.coerceIn(.75f, 1f)
+    /** Fitted surfaces affect transfer, never the native buffer/overheat threshold.
+     * Keep the original envelope in the item record for drops and schematics. */
+    fun cappedCapacity(nativeMaximum: Float): Float = nativeMaximum
     /** Native resistance 1 gives delta / 2; at rate r, delta / (2/r), no heat is created. */
     fun resistance(): Float = 2f / transfer - 1f
 

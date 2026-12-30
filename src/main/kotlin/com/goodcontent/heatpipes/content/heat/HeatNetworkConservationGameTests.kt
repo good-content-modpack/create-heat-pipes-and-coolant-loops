@@ -72,11 +72,12 @@ class HeatNetworkConservationGameTests {
     }
 
     @GameTest(template = "coolant_exchanger", timeoutTicks = 20)
-    fun unequalSurfaceCapacitiesRemainConservative(helper: GameTestHelper) {
+    fun unequalSurfaceRatesRemainConservative(helper: GameTestHelper) {
         val pipes = place(helper, listOf(BlockPos(0, 1, 1), BlockPos(1, 1, 1)))
         val validated = CompoundTag().also { it.put("machine_parts:settings", CompoundTag()) }
         pipes[1].applySurface(1.5, 0.75, validated)
-        helper.assertTrue(pipes[1].maxHeat() < pipes[0].maxHeat(), "Surface capacity was not reduced")
+        helper.assertTrue(pipes[1].maxHeat() == pipes[0].maxHeat(), "Material changed the native thermal ceiling")
+        helper.assertTrue(pipes[1].getThermalResistance() < pipes[0].getThermalResistance(), "Fitted surface lost its transfer advantage")
         pipes[0].setHeat(300f)
         pipes[1].setHeat(100f)
         exercise(helper, pipes, 400f)
