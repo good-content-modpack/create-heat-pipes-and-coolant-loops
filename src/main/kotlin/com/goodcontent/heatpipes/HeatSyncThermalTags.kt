@@ -9,6 +9,9 @@ import net.minecraft.world.level.block.Block
 
 /** Thermal datapack contracts shared by core behavior and optional integrations. */
 object HeatSyncThermalTags {
+    val ALCOHOLIC_DRINKS: TagKey<Item> = TagKey.create(net.minecraft.core.registries.Registries.ITEM,
+        ResourceLocation.fromNamespaceAndPath(HeatSyncMod.MOD_ID, "alcoholic_drinks"))
+
     /** Explicit pack catalogue for rack-produced, uncooked dried foods. */
     val DRIED_FOODS: TagKey<Item> =
         TagKey.create(net.minecraft.core.registries.Registries.ITEM, ResourceLocation.fromNamespaceAndPath(HeatSyncMod.MOD_ID, "dried_foods"))

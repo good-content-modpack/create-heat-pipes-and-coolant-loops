@@ -1,0 +1,7 @@
+{
+  "replace": false,
+  "values": [
+    { "id": "#brewinandchewin:fermented_drinks", "required": false },
+    { "id": "fruitsdelight:bellini_cocktail", "required": false }
+  ]
+}

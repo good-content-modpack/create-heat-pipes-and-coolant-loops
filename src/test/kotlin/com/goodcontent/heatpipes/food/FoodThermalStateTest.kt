@@ -4,11 +4,43 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import com.goodcontent.heatpipes.HeatSyncThermalTags
+import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 
 class FoodThermalStateTest {
+    @Test
+    fun `alcohol ignores legacy spoilage before first tick and cannot inherit cooking age`() {
+        TestMinecraftBootstrap.bootstrap()
+        val registry = BuiltInRegistries.ITEM
+        val tags = registry.tags.toList().associate { it.first to it.second.toList() }
+        val drinks = HeatSyncThermalTags.ALCOHOLIC_DRINKS
+        // Stand in for the optional brewing mods with an ordinary edible bottled item.
+        try {
+            registry.bindTags(tags + (drinks to listOf(registry.wrapAsHolder(Items.HONEY_BOTTLE))))
+            val bottle = ItemStack(Items.HONEY_BOTTLE)
+            val apple = ItemStack(Items.APPLE)
+            for (stack in listOf(bottle, apple)) {
+                stack.orCreateTag.put("heat_pipes_food", CompoundTag().also { it.putDouble("decay", 2.0) })
+            }
+            bottle.orCreateTag.putInt("Purity", 3)
+            assertEquals(FoodThermalService.Stage.FRESH, FoodThermalService.stage(bottle))
+            assertEquals(0xFFFFFF, FoodThermalService.itemTint(bottle))
+            assertEquals(FoodThermalService.Stage.ROTTEN, FoodThermalService.stage(apple))
+            val ambient = FoodThermalService.Storage.AMBIENT
+            FoodThermalService.tick(bottle, ambient, 1)
+            FoodThermalService.carryOldestCookingState(listOf(apple), bottle)
+            FoodThermalService.tick(bottle, ambient, 1_000_000)
+            assertEquals(0.0, decayOf(bottle))
+            assertEquals(3, bottle.tag!!.getInt("Purity"))
+            assertFalse(FoodThermalService.isFrozen(bottle))
+        } finally {
+            registry.bindTags(tags)
+        }
+    }
+
     @Test
     fun `legacy records migrate without charging the pre-migration gap`() {
         TestMinecraftBootstrap.bootstrap()

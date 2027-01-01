@@ -82,8 +82,7 @@ object FoodThermalService {
         val id = stack.item.descriptionId.lowercase()
         val meat = stack.item.foodProperties?.isMeat == true
         return when {
-            id.contains("vodka") || id.contains("rum") -> Profile("distilled_alcohol", null, false, false)
-            id.contains("beer") || id.contains("wine") || id.contains("mead") -> Profile("fermented_alcohol", null, false, false)
+            stack.`is`(HeatSyncThermalTags.ALCOHOLIC_DRINKS) -> Profile("alcohol", null, false, false)
             id.contains("grog") || id.contains("nog") || id.contains("cocktail") -> Profile("preserved", 1.0, true, false)
             stack.`is`(HeatSyncThermalTags.DRIED_FOODS) -> Profile("dried", 1.0, true, meat)
             id.contains("canned") || id.contains("golden_") ||
@@ -111,7 +110,8 @@ object FoodThermalService {
     fun state(stack: ItemStack, storage: Storage, gameTime: Long): CompoundTag {
         val root = stack.orCreateTag
         val existing = root.getCompound(KEY)
-        val carriedDecay = readDecay(existing)
+        // Discard only obsolete age on legacy drinks, not their native effects or purity.
+        val carriedDecay = if (stack.`is`(HeatSyncThermalTags.ALCOHOLIC_DRINKS)) 0.0 else readDecay(existing)
         if (isCurrent(existing)) {
             val rate = readRate(existing)
             val lastTime = readTime(existing)
@@ -135,7 +135,7 @@ object FoodThermalService {
 
     /** Reads the persisted record across the save migration window without forcing a migration. */
     private fun thermalTag(stack: ItemStack): CompoundTag? = stack.tag?.getCompound(KEY)
-        ?.takeIf { it.contains(DECAY) || it.getInt(VERSION) != 0 }
+        ?.takeIf { (it.contains(DECAY) || it.getInt(VERSION) != 0) && !stack.`is`(HeatSyncThermalTags.ALCOHOLIC_DRINKS) }
 
     private fun isCurrent(tag: CompoundTag): Boolean =
         tag.contains(VERSION, Tag.TAG_INT.toInt()) && tag.getInt(VERSION) == CURRENT_VERSION
@@ -300,6 +300,7 @@ object FoodThermalService {
     private data class CookingState(val tag: CompoundTag, val perishable: Boolean)
 
     private fun copyCookingState(source: CookingState, output: ItemStack) {
+        if (output.`is`(HeatSyncThermalTags.ALCOHOLIC_DRINKS)) return
         val copy = source.tag.copy()
         val target = profile(output)
         if (!source.perishable && target.days != null && isCurrent(copy)) {
